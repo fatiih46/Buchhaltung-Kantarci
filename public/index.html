@@ -6,7 +6,7 @@
   <title>Haushaltsbuch</title>
   <meta name="theme-color" content="#1f6f5c">
   <!-- muss mit public/version.json übereinstimmen (wird getestet) -->
-  <meta name="app-version" content="2026.11.27">
+  <meta name="app-version" content="2026.11.29">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
@@ -63,6 +63,7 @@
         <button type="button" class="icon-btn" id="prevMonth" aria-label="Vorheriger Monat">‹</button>
         <span id="monthLabel"></span>
         <button type="button" class="icon-btn" id="nextMonth" aria-label="Nächster Monat">›</button>
+        <button type="button" class="icon-btn bell" id="bellBtn" hidden aria-label="Neuigkeiten und Verlauf">🔔<span id="bellCount" class="bell-count" hidden></span></button>
         <button type="button" class="icon-btn gear" data-tab="account" aria-label="Konto">⚙</button>
       </div>
     </header>

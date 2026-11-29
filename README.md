@@ -23,6 +23,13 @@ Eine kleine Web-App für zwei (oder mehr) Personen in einem Haushalt:
   iPhone-Tastatur (oder „Jetzt sprechen“, wo der Browser Spracherkennung hat). Der Satz wird **auf dem Gerät** verstanden
   (`parseCommand` in `public/receipt.js`, keine KI-Cloud, kostenlos); vor dem Speichern zeigt die App, was sie verstanden hat
   und wohin es geht (Budget oder eigene Kategorie) – man bestätigt oder ändert. Bestätigte Zuordnungen werden gelernt.
+- **👥 Gemeinsame Schulden & Forderungen** – im Eintrag „👥 Gemeinsam“ anhaken: Der Eintrag liegt dann in der
+  Haushalts-Datenbank (`household_data`), alle im Haushalt sehen ihn und dürfen eintragen und ändern (z. B. „200 € zurückgezahlt“
+  – der offene Betrag gleicht sich für alle ab; auf Wunsch wird die Zahlung zusätzlich im eigenen Monat gebucht).
+  Haken wieder raus = wieder privat. Belege bleiben im Ordner der Person, der Haushalt darf sie sehen (`shared_files`).
+- **🔔 Neuigkeiten & Verlauf** – wer hat wann was gemacht: gemeinsame Budgets, gemeinsame Schulden und Änderungen bei
+  anderen werden dauerhaft in `activity` gespeichert (nicht änderbar). Die Glocke oben zeigt neue Einträge der anderen
+  (am iPhone auch als Zahl am App-Symbol), ⓘ am Eintrag zeigt nur dessen Verlauf.
 - **Freigabe in drei Stufen** – unter ⚙ entscheidet jede Person selbst über ihre Einträge und Belege: 🔒 privat,
   👀 nur ansehen oder ✏️ ansehen und ändern. Oben unter dem Namen umschalten; beim Bearbeiten zeigt ein blauer Hinweis,
   wessen Daten man gerade ändert. Zurücknehmen gilt sofort (die Datenbank prüft die Erlaubnis selbst, `share_edit`).

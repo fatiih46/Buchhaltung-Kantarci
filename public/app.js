@@ -266,6 +266,7 @@ async function boot() {
   $('#hhName').textContent = state.me.household.name;
   $('#hello').textContent = `Hallo ${state.me.user.name}`;
   setupViewSwitch();
+  setupBell();
   // bestehende Konten: Hinweis einmal anzeigen; danach (oder sonst) einmal „Neu in dieser Version“
   if (noticeJustAccepted) { noticeJustAccepted = false; rememberNotice(); showNewsOnce({ skip: true }); }
   else if (!noticeSeen()) {
@@ -297,6 +298,79 @@ async function render() {
     if (state.tab === 'account') renderAccount();
   } catch (err) { toast(err.message); }
 }
+
+// ---------- 🔔 Neuigkeiten & Verlauf: wer hat wann was gemacht ----------
+let bellTimer = null;
+function setupBell() {
+  const on = !!window.Cloud?.enabled && typeof Cloud.activity === 'function';
+  $('#bellBtn').hidden = !on;
+  clearInterval(bellTimer);
+  if (!on) return;
+  lastBellId = null;
+  refreshBell(true);
+  bellTimer = setInterval(() => { if (document.visibilityState === 'visible' && !$('#app').hidden) refreshBell(); }, 120000);
+}
+let lastBellId = null; // zuletzt als Hinweis gezeigte Nachricht (beim Anmelden zurückgesetzt)
+async function refreshBell(first = false) {
+  let res;
+  try { res = await Cloud.activity(); } catch { return; } // Verlauf noch nicht eingerichtet
+  const n = res.unseen;
+  $('#bellCount').hidden = !n;
+  $('#bellCount').textContent = n > 9 ? '9+' : String(n);
+  try { if (n) navigator.setAppBadge?.(n); else navigator.clearAppBadge?.(); } catch { /* nicht unterstützt */ }
+  // neue Nachricht von den anderen: kurz anzeigen
+  const latest = n ? res.list.find((a) => !a.mine) : null;
+  if (latest && latest.id !== lastBellId) toast(first && n > 1 ? `🔔 ${n} Neuigkeiten – oben auf die Glocke tippen` : `🔔 ${latest.who} ${latest.text}`);
+  lastBellId = latest ? latest.id : lastBellId;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('#app').hidden && !$('#bellBtn').hidden) refreshBell(); });
+const fmtWhen = (iso) => {
+  const d = new Date(iso);
+  const today = new Date(); const y = new Date(); y.setDate(y.getDate() - 1);
+  const day = d.toDateString() === today.toDateString() ? 'heute' : d.toDateString() === y.toDateString() ? 'gestern' : d.toLocaleDateString('de-DE');
+  return `${day}, ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
+};
+async function openActivityDialog({ item = '', title = '🔔 Neuigkeiten & Verlauf' } = {}) {
+  openDialog({
+    title,
+    html: `<p class="muted small" style="margin:0">${item ? 'Alles, was an diesem Eintrag gemacht wurde – mit Name und Uhrzeit.' : 'Was im Haushalt gemacht wurde: gemeinsame Budgets, gemeinsame Schulden und Änderungen bei anderen. Wird dauerhaft gespeichert.'}</p>
+      <ul class="activity" data-activity><li class="muted">Lade …</li></ul>`,
+    onSave: async () => ({ toast: '' }),
+  });
+  $('#dlgForm button[type=submit]').hidden = true;
+  $('#dlgCancel').textContent = 'Schließen';
+  try {
+    const res = await Cloud.activity(item ? { item } : {});
+    const box = $('#dlgBody [data-activity]');
+    if (!box) return;
+    box.innerHTML = res.list.length ? res.list.map((a) => `<li class="${a.mine ? 'mine' : ''}">
+        <div><strong>${a.mine ? 'Du' : esc(a.who)}</strong> ${esc(a.mine ? a.text.replace(/^hat /, 'hast ') : a.text)}</div>
+        <div class="muted small">${fmtWhen(a.at)}</div></li>`).join('')
+      : '<li class="muted">Noch nichts passiert.</li>';
+    if (!item) {
+      await Cloud.markActivitySeen();
+      $('#bellCount').hidden = true;
+      try { navigator.clearAppBadge?.(); } catch { /* nicht unterstützt */ }
+    }
+  } catch (err) {
+    const box = $('#dlgBody [data-activity]');
+    if (box) box.innerHTML = `<li class="error">${esc(err.message)}</li>`;
+  }
+}
+$('#bellBtn').addEventListener('click', () => openActivityDialog());
+// ⓘ an gemeinsamen Einträgen: Verlauf nur für diesen Eintrag
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-info]');
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openActivityDialog({ item: b.dataset.info, title: `ⓘ Verlauf: ${b.dataset.infoName || ''}` });
+}, true);
+// Schulden: eigene (nur ich) oder gemeinsame (👥, alle im Haushalt dürfen ändern)
+const debtBase = (d) => (d.shared ? '/api/hh' : '/api');
+const debtKey = (d) => `${d.shared ? 's' : 'o'}${d.id}`;
+const attType = (d, type) => (d.shared ? `hh:${type}` : type);
+const canShare = () => !!window.Cloud?.enabled && typeof Cloud.shareDebt === 'function' && !state.viewing && (state.me.members || []).length > 1;
 
 // ---------- „−“: Eintrag löschen, immer mit Rückfrage ----------
 const delBtn = (url, name, extra = '') =>
@@ -1551,9 +1625,9 @@ async function renderLists() {
       d.due_date && !d.done ? `fällig ${fmtDate(d.due_date)}` : '',
       d.in_budget && !d.done ? 'zählt bei Fixkosten' : '',
     ].filter(Boolean).join(' · ');
-    return `<li data-id="${d.id}">
+    return `<li data-id="${debtKey(d)}" class="${d.shared ? 'shared' : ''}">
       <div class="grow">
-        <div class="title">${esc(d.person)}${d.title ? ` <span class="muted">– ${esc(d.title)}</span>` : ''}</div>
+        <div class="title">${esc(d.person)}${d.title ? ` <span class="muted">– ${esc(d.title)}</span>` : ''}${d.shared ? ` <span class="pill shared-pill">👥 gemeinsam</span> <button type="button" class="info-btn" data-info="debt:${d.id}" data-info-name="${esc(d.person)}" aria-label="Verlauf anzeigen">ⓘ</button>` : ''}</div>
         <div class="meta">${d.done ? 'vollständig ' + (isDebt ? 'zurückgezahlt' : 'erhalten') : `offen <strong class="num">${fmt(d.remaining)}</strong> von ${fmt(d.total)}`}</div>
         ${d.increased > 0 ? `<div class="meta">${fmt(d.amount)} + ${fmt(d.increased)} ${isDebt ? 'nachträglich geliehen' : 'nachträglich verliehen'}</div>` : ''}
         ${meta ? `<div class="meta">${meta}</div>` : ''}
@@ -1564,11 +1638,11 @@ async function renderLists() {
         ${d.done ? '<span class="pill done">erledigt ✓</span>' : ''}
         <button type="button" class="btn small" data-pay="${d.id}">± Eintragen</button>
       </div>
-      ${delBtn(`/api/debts/${d.id}`, d.person + (d.title ? ' – ' + d.title : ''), 'Alle Teilzahlungen und Belege dazu werden auch gelöscht.')}
+      ${delBtn(`${debtBase(d)}/debts/${d.id}`, d.person + (d.title ? ' – ' + d.title : ''), d.shared ? 'Gemeinsamer Eintrag – er wird für alle im Haushalt gelöscht, mit allen Teilzahlungen und Belegen.' : 'Alle Teilzahlungen und Belege dazu werden auch gelöscht.')}
     </li>`;
   }).join('');
   $$('#listBody li[data-id]').forEach((li) => li.addEventListener('click', (e) => {
-    const d = debts.find((x) => x.id === Number(li.dataset.id));
+    const d = debts.find((x) => debtKey(x) === li.dataset.id);
     if (e.target.closest('[data-pay]')) openPaymentDialog(d); else openDebtDialog(d);
   }));
 }
@@ -1577,10 +1651,17 @@ function openDebtDialog(item) {
   const isEdit = !!item.id;
   const isDebt = item.direction !== 'forderung';
   const v = (k) => item[k] ?? '';
+  const base = debtBase(item);
+  const shareable = canShare();
   openDialog({
     title: isEdit ? (isDebt ? 'Schuld bearbeiten' : 'Forderung bearbeiten') : (isDebt ? 'Neue Schuld' : 'Neue Forderung'),
     html: `
       <input type="hidden" name="direction" value="${isDebt ? 'schuld' : 'forderung'}">
+      ${shareable ? `<div class="share-toggle">
+        <label class="check"><input type="checkbox" name="shared" ${item.shared ? 'checked' : ''}> <span>👥 <strong>Gemeinsam</strong> – alle im Haushalt sehen es und dürfen eintragen und ändern</span></label>
+        <div class="hint">Jede Änderung wird mit Name und Uhrzeit im Verlauf (ⓘ / 🔔) festgehalten, die anderen bekommen eine Benachrichtigung in der App.</div>
+        ${item.shared ? `<button type="button" class="btn small" data-info="debt:${item.id}" data-info-name="${esc(item.person)}">ⓘ Verlauf ansehen</button>` : ''}
+      </div>` : item.shared ? '<div class="hint">👥 Gemeinsamer Eintrag – alle im Haushalt dürfen ändern.</div>' : ''}
       <label>${isDebt ? 'Bei wem? (Bank, Person …)' : 'Wer schuldet dir Geld?'}
         <input name="person" required maxlength="120" value="${esc(v('person'))}" placeholder="${isDebt ? 'z. B. Sparkasse, Bruder' : 'z. B. Mehmet'}"></label>
       <label>Wofür? <input name="title" maxlength="120" value="${esc(v('title'))}" placeholder="${isDebt ? 'z. B. Autokredit, Handy-Raten' : 'z. B. für Umzug geliehen'}"></label>
@@ -1593,32 +1674,37 @@ function openDebtDialog(item) {
         <label>${isDebt ? 'Zurückzahlen bis' : 'Zurück bis'} <input type="date" name="due_date" value="${esc(v('due_date'))}"></label>
       </div>
       <button type="button" class="btn small" data-calc-rate>🧮 Rate ausrechnen (Betrag bis zum Datum verteilen)</button>
-      <label class="check"><input type="checkbox" name="auto_pay" ${item.auto_pay ? 'checked' : ''}> 🔁 Rate jeden Monat automatisch abziehen</label>
-      <div class="hint">${isDebt
+      <label class="check" data-private-only><input type="checkbox" name="auto_pay" ${item.auto_pay ? 'checked' : ''}> 🔁 Rate jeden Monat automatisch abziehen</label>
+      <div class="hint" data-private-only>${isDebt
         ? 'Ab „Seit / ab wann“ wird die Rate jeden Monat von der Schuld abgezogen und zählt bei deinen Fixkosten – bis „Zurückzahlen bis“ oder bis alles bezahlt ist. Sonderzahlungen trägst du mit „± Eintragen“ ein.'
         : 'Ab „Seit / ab wann“ wird die Rate jeden Monat als zurückbekommen gezählt (als Einnahme) – bis „Zurück bis“ oder bis alles zurück ist.'}</div>
+      <div class="hint" data-shared-only hidden>👥 Bei gemeinsamen Einträgen wird nichts automatisch abgezogen – wer bezahlt, trägt es mit „± Eintragen“ ein (auf Wunsch auch in seinem eigenen Monat).</div>
       ${isDebt ? `<label class="check" data-in-budget><input type="checkbox" name="in_budget" ${item.in_budget ? 'checked' : ''}> Monatliche Rate bei Fixkosten mitrechnen (ohne automatisch abzuziehen)</label>
       <div class="hint" data-in-budget>Nur anhaken, wenn du die Rate nicht schon unter „Kosten → Fixkosten“ eingetragen hast.</div>` : ''}
       <label>Notiz <input name="note" maxlength="300" value="${esc(v('note'))}"></label>
       ${!isEdit ? `<label class="check"><input type="checkbox" name="book">
         ${isDebt ? 'Ich habe das Geld bekommen – als Einnahme buchen' : 'Das Geld ist von mir weggegangen – als Ausgabe buchen'}</label>
         <div class="hint">${isDebt ? 'Z. B. Bargeld vom Bruder. Nicht anhaken bei Krediten, die direkt an den Händler gingen (Auto, Handy).' : 'Dann siehst du in deiner Monatsrechnung, dass das Geld gerade fehlt – kommt es zurück, wird es wieder gutgeschrieben.'}</div>` : ''}
-      ${isEdit ? attWidget('debt', item.id, isDebt ? 'Belege zur Schuld (z. B. Vertrag)' : 'Belege (z. B. Schuldschein)') : filePicker('Belege (optional, z. B. Vertrag)')}
+      ${isEdit ? attWidget(attType(item, 'debt'), item.id, isDebt ? 'Belege zur Schuld (z. B. Vertrag)' : 'Belege (z. B. Schuldschein)') : filePicker('Belege (optional, z. B. Vertrag)')}
       ${isEdit && item.payments.length ? `<div class="subhead">Verlauf · jetzt offen ${fmt(item.remaining)}</div>
         <ul class="history">
           <li><span>${item.start_date ? fmtDate(item.start_date) + ' · ' : ''}Anfangsbetrag</span><span class="num">${fmt(item.amount)}</span></li>
           ${item.payments.slice().reverse().map((p) => `<li>
           <span>${fmtDate(p.date)} · ${p.type === 'erhoehung' ? (isDebt ? 'mehr geliehen' : 'mehr verliehen') : (isDebt ? 'zurückgezahlt' : 'zurückbekommen')}${p.note ? ' · ' + esc(p.note) : ''}${p.entry_id ? ' · <span class="muted">gebucht</span>' : ''}</span>
           <span class="num ${p.type === 'erhoehung' ? '' : 'pos'}">${p.type === 'erhoehung' ? '+' : '−'}${fmt(p.amount)} <button type="button" class="x-btn" data-del-payment="${p.id}" aria-label="Eintrag löschen">×</button></span>
-          ${attWidget('debt_payment', p.id, '', true)}
+          ${attWidget(attType(item, 'debt_payment'), p.id, '', true)}
         </li>`).join('')}</ul>` : ''}`,
     onOpen: (body) => {
       // „automatisch abziehen“ ersetzt „bei Fixkosten mitrechnen“
       const syncAuto = () => {
-        const auto = $('[name=auto_pay]', body).checked;
-        $$('[data-in-budget]', body).forEach((el) => { el.hidden = auto; });
+        const shared = $('[name=shared]', body)?.checked ?? !!item.shared;
+        const auto = $('[name=auto_pay]', body).checked && !shared;
+        $$('[data-private-only]', body).forEach((el) => { el.hidden = shared; });
+        $$('[data-shared-only]', body).forEach((el) => { el.hidden = !shared; });
+        $$('[data-in-budget]', body).forEach((el) => { el.hidden = auto || shared; });
       };
       $('[name=auto_pay]', body).addEventListener('change', syncAuto);
+      $('[name=shared]', body)?.addEventListener('change', syncAuto);
       syncAuto();
       body.addEventListener('click', async (e) => {
         if (e.target.closest('[data-calc-rate]')) {
@@ -1635,17 +1721,32 @@ function openDebtDialog(item) {
         }
         const btn = e.target.closest('[data-del-payment]');
         if (!btn || !confirm('Diesen Eintrag löschen?')) return;
-        await api('DELETE', `/api/payments/${btn.dataset.delPayment}`);
+        await api('DELETE', `${base}/payments/${btn.dataset.delPayment}`);
         btn.closest('li').remove();
         render();
       });
     },
     onSave: async (d) => {
-      if (isEdit) return api('PUT', `/api/debts/${item.id}`, d);
-      const { id } = await api('POST', '/api/debts', d);
-      await uploadPending('debt', id);
+      const wantShared = shareable ? d.shared === 'on' : !!item.shared;
+      delete d.shared;
+      if (!isEdit) {
+        const target = wantShared ? '/api/hh' : '/api';
+        const { id } = await api('POST', `${target}/debts`, d);
+        await uploadPending(wantShared ? 'hh:debt' : 'debt', id);
+        return wantShared ? { toast: '👥 Gemeinsam angelegt – die anderen sehen es jetzt' } : undefined;
+      }
+      await api('PUT', `${base}/debts/${item.id}`, d);
+      if (wantShared && !item.shared) {
+        await Cloud.shareDebt(item.id);
+        return { toast: '👥 Jetzt gemeinsam – alle im Haushalt dürfen ändern' };
+      }
+      if (!wantShared && item.shared) {
+        if (!confirm('Wieder privat machen?\n\nDann liegt der Eintrag nur noch bei dir – die anderen sehen und ändern ihn nicht mehr. Der Verlauf bleibt erhalten.')) return;
+        await Cloud.unshareDebt(item.id);
+        return { toast: '🔒 Wieder privat – nur noch bei dir' };
+      }
     },
-    onDelete: isEdit && (() => api('DELETE', `/api/debts/${item.id}`)),
+    onDelete: isEdit && (() => api('DELETE', `${base}/debts/${item.id}`)),
   });
 }
 
@@ -1663,9 +1764,9 @@ function openPaymentDialog(debt, choices = null) {
     html: `
       ${choices ? `<label>Wofür? <select name="debt_pick">${['schuld', 'forderung'].map((dir) => {
         const list = choices.filter((c) => c.direction === dir);
-        return list.length ? `<optgroup label="${dir === 'schuld' ? 'Meine Schulden' : 'Bekomme ich zurück'}">${list.map((c) => `<option value="${c.id}" ${c.id === debt.id ? 'selected' : ''}>${esc(c.person)}${c.title ? ' – ' + esc(c.title) : ''} (offen ${fmt(c.remaining)})</option>`).join('')}</optgroup>` : '';
+        return list.length ? `<optgroup label="${dir === 'schuld' ? 'Schulden' : 'Bekomme ich zurück'}">${list.map((c) => `<option value="${debtKey(c)}" ${debtKey(c) === debtKey(debt) ? 'selected' : ''}>${c.shared ? '👥 ' : ''}${esc(c.person)}${c.title ? ' – ' + esc(c.title) : ''} (offen ${fmt(c.remaining)})</option>`).join('')}</optgroup>` : '';
       }).join('')}</select></label>` : ''}
-      <p class="muted small" style="margin:0">Aktuell offen: <strong>${fmt(debt.remaining)}</strong></p>
+      <p class="muted small" style="margin:0">Aktuell offen: <strong>${fmt(debt.remaining)}</strong>${debt.shared ? ' · 👥 gemeinsam – gilt für alle im Haushalt, dein Name wird dazugeschrieben' : ''}</p>
       <fieldset>
         <legend>Was ist passiert?</legend>
         <label class="radio"><input type="radio" name="type" value="zahlung" checked> ${L.zahlung} <span class="muted small">(${L.zahlungHint})</span></label>
@@ -1683,7 +1784,7 @@ function openPaymentDialog(debt, choices = null) {
     onOpen: (body) => {
       // andere Schuld/Forderung gewählt: Formular für diese neu öffnen (Betrag und Datum bleiben)
       $('[name=debt_pick]', body)?.addEventListener('change', (e) => {
-        const next = choices.find((c) => c.id === Number(e.target.value));
+        const next = choices.find((c) => debtKey(c) === e.target.value);
         const keep = { amount: $('[name=amount]', body).value, date: $('[name=date]', body).value };
         dlg.close();
         openPaymentDialog(next, choices);
@@ -1704,8 +1805,9 @@ function openPaymentDialog(debt, choices = null) {
       update();
     },
     onSave: async (d) => {
-      const { id } = await api('POST', `/api/debts/${debt.id}/payments`, d);
-      await uploadPending('debt_payment', id);
+      const { id } = await api('POST', `${debtBase(debt)}/debts/${debt.id}/payments`, d);
+      await uploadPending(attType(debt, 'debt_payment'), id);
+      if (debt.shared) return { toast: '👥 Eingetragen – die anderen sehen es jetzt' };
     },
   });
 }
@@ -2056,7 +2158,7 @@ function mountAttachments(root) {
       if (!del) return;
       e.preventDefault();
       if (!confirm('Diesen Beleg löschen?')) return;
-      await api('DELETE', `/api/files/${del.dataset.fileDel}`);
+      await api('DELETE', `${el.dataset.attType.startsWith('hh:') ? '/api/hh' : '/api'}/files/${del.dataset.fileDel}`);
       attChanged = true;
       drawAttachments(el);
     });
@@ -2065,7 +2167,9 @@ function mountAttachments(root) {
 async function drawAttachments(el) {
   const compact = el.classList.contains('compact');
   let list = [];
-  try { list = await api('GET', `/api/attachments?type=${el.dataset.attType}&id=${el.dataset.attId}`); } catch { /* leer anzeigen */ }
+  const sharedAtt = el.dataset.attType.startsWith('hh:');
+  const attBase = sharedAtt ? '/api/hh' : '/api';
+  try { list = await api('GET', `${attBase}/attachments?type=${el.dataset.attType.replace('hh:', '')}&id=${el.dataset.attId}`); } catch { /* leer anzeigen */ }
   const label = el.dataset.attLabel;
   el.innerHTML = `${label ? `<div class="att-label">${esc(label)}${list.length ? ` (${list.length})` : ''}</div>` : ''}
     <div class="att-thumbs">${list.map((a) => `

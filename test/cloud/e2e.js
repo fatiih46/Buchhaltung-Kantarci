@@ -648,6 +648,90 @@ ${dd}      17:12
   await fatih.click('.topnav [data-tab=overview]');
   await frau.click('.topnav [data-tab=overview]');
 
+  // ---------- 6h. Gemeinsame Schuld: Fatih schaltet „👥 Gemeinsam“ ein, die Partnerin zahlt 200 €, alle sehen es, Verlauf + 🔔 ----------
+  const { id: kreditId } = await api(fatih, 'POST', '/api/debts', { direction: 'schuld', person: 'Sparkasse', title: 'Gemeinsamer Kredit', amount: '1000' });
+  await fatih.evaluate(async ([id, b64]) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    await Cloud.upload('debt', id, new File([bytes], 'vertrag.png', { type: 'image/png' }));
+  }, [kreditId, png]);
+  await fatih.evaluate(() => { switchTab('schuld'); });
+  await fatih.waitForFunction(() => document.querySelector('#listBody')?.textContent.includes('Gemeinsamer Kredit'));
+  await fatih.click(`#listBody li[data-id="o${kreditId}"] .title`);
+  await fatih.waitForSelector('#dlg[open] [name=shared]');
+  await fatih.check('#dlgBody [name=shared]');
+  assert.equal(await fatih.isVisible('#dlgBody [name=auto_pay]'), false, 'gemeinsam: kein automatisches Abziehen');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.waitForFunction(() => document.querySelector('#toast').textContent.includes('Jetzt gemeinsam'));
+  let fDebts = await api(fatih, 'GET', '/api/debts');
+  const sharedKredit = fDebts.find((d) => d.title === 'Gemeinsamer Kredit');
+  assert.equal(sharedKredit.shared, true);
+  assert.equal(fDebts.filter((d) => d.title === 'Gemeinsamer Kredit').length, 1, 'nicht doppelt');
+  assert.equal(sharedKredit.files, 1, 'Beleg zieht mit um');
+  await fatih.waitForSelector(`#listBody li[data-id="s${sharedKredit.id}"] .shared-pill`);
+  await fatih.evaluate(() => Cloud.markActivitySeen()); // ab hier zählen nur die neuen Nachrichten
+  await fatih.waitForTimeout(20);
+  // die Partnerin sieht den gemeinsamen Eintrag und trägt eine Zahlung ein (auch in ihrem eigenen Monat)
+  await frau.reload();
+  await frau.waitForSelector('#app:not([hidden])');
+  await frau.evaluate(() => { switchTab('schuld'); });
+  await frau.waitForSelector(`#listBody li[data-id="s${sharedKredit.id}"] .shared-pill`);
+  const fa = await api(frau, 'GET', `/api/hh/attachments?type=debt&id=${sharedKredit.id}`);
+  assert.equal(fa.length, 1);
+  assert.ok(fa[0].url, 'Partnerin darf den Beleg ansehen');
+  await frau.click(`#listBody li[data-id="s${sharedKredit.id}"] [data-pay]`);
+  await frau.waitForSelector('#dlg[open] [name=amount]');
+  assert.match(await frau.textContent('#dlgBody'), /gemeinsam – gilt für alle/);
+  await frau.fill('#dlgBody [name=amount]', '200');
+  await frau.check('#dlgBody [name=book]');
+  await frau.click('#dlgForm button[type=submit]');
+  await frau.waitForSelector('#dlg', { state: 'hidden' });
+  await frau.waitForFunction(() => document.querySelector('#toast').textContent.includes('die anderen sehen es'));
+  fDebts = await api(fatih, 'GET', '/api/debts');
+  const afterPay = fDebts.find((d) => d.shared && d.title === 'Gemeinsamer Kredit');
+  assert.equal(afterPay.remaining, 800, 'bei Fatih abgeglichen');
+  assert.match(afterPay.payments[0].note, /eingetragen von Partnerin/);
+  const frauMonth = curYm;
+  assert.ok((await api(frau, 'GET', `/api/entries?month=${frauMonth}`)).some((e) => e.amount === 200 && /Rückzahlung an Sparkasse \(gemeinsam\)/.test(e.note)),
+    'Zahlung in ihrem eigenen Monat gebucht');
+  assert.ok(!(await api(fatih, 'GET', `/api/entries?month=${frauMonth}`)).some((e) => /Rückzahlung an Sparkasse \(gemeinsam\)/.test(e.note)), 'nicht bei Fatih');
+  // die Partnerin darf auch ändern
+  await api(frau, 'PUT', `/api/hh/debts/${sharedKredit.id}`, { ...sharedKredit, amount: '1000', title: 'Gemeinsamer Kredit Auto' });
+  // Fatih: 🔔 zeigt die Neuigkeiten
+  await fatih.evaluate(() => refreshBell());
+  await fatih.waitForSelector('#bellCount:not([hidden])');
+  assert.equal(await fatih.textContent('#bellCount'), '2', 'Zahlung + Änderung der Partnerin (eigene zählen nicht)');
+  await fatih.waitForFunction(() => document.querySelector('#toast').textContent.includes('🔔'));
+  await fatih.click('#bellBtn');
+  await fatih.waitForFunction(() => document.querySelector('#dlgBody [data-activity]')?.textContent.includes('zurückgezahlt'));
+  const feed = await fatih.textContent('#dlgBody [data-activity]');
+  assert.match(feed, /Partnerin hat bei „Sparkasse – Gemeinsamer Kredit“ 200,00\s€ zurückgezahlt – jetzt offen 800,00\s€/);
+  assert.match(feed, /Partnerin hat „Sparkasse – Gemeinsamer Kredit Auto“ geändert/);
+  assert.match(feed, /Du hast „Sparkasse – Gemeinsamer Kredit“ gemeinsam gemacht/);
+  await fatih.waitForTimeout(300);
+  await shot(fatih, 'cloud-30-verlauf.png');
+  await fatih.click('#dlgCancel');
+  await fatih.waitForSelector('#bellCount', { state: 'hidden' });
+  // ⓘ am Eintrag: nur dessen Verlauf
+  await fatih.evaluate(() => render());
+  await fatih.click(`#listBody li[data-id="s${sharedKredit.id}"] [data-info]`);
+  await fatih.waitForFunction(() => document.querySelector('#dlgBody [data-activity]')?.textContent.includes('gemeinsam gemacht'));
+  assert.match(await fatih.textContent('#dlgTitle'), /Verlauf: Sparkasse/);
+  assert.equal(await fatih.$$eval('#dlgBody [data-activity] li', (l) => l.length), 3);
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-31-info-verlauf.png');
+  await fatih.click('#dlgCancel');
+  await shot(fatih, 'cloud-32-gemeinsame-schuld.png');
+  // wieder privat (nur Fatih), Zahlungen und Belege bleiben
+  const priv = await fatih.evaluate((id) => Cloud.unshareDebt(id), sharedKredit.id);
+  assert.ok(!(await api(frau, 'GET', '/api/debts')).some((d) => d.title === 'Gemeinsamer Kredit Auto'), 'Partnerin sieht ihn nicht mehr');
+  const back = (await api(fatih, 'GET', '/api/debts')).find((d) => d.title === 'Gemeinsamer Kredit Auto');
+  assert.deepEqual([!!back.shared, back.remaining, back.files, back.id], [false, 800, 1, priv.id]);
+  assert.ok((await api(fatih, 'GET', `/api/attachments?type=debt&id=${back.id}`))[0].url, 'Beleg weiter da');
+  await api(fatih, 'DELETE', `/api/debts/${back.id}`);
+  await fatih.evaluate(() => { state.tab = 'overview'; switchTab('overview'); });
+  await frau.evaluate(() => { state.tab = 'overview'; switchTab('overview'); });
+
   // ---------- 7. Zweites Gerät von Fatih: gleichzeitige Änderungen gehen nicht verloren ----------
   const handy = await newPage('handy');
   await handy.fill('#loginForm [name=email]', 'FATIH@example.com');
@@ -847,7 +931,7 @@ Geg. EC-Karte         7,67
   await fatih.waitForSelector('#dlg[open] [name=debt_pick]');
   await fatih.fill('#dlgBody [name=amount]', '100');
   const ahmet = (await api(fatih, 'GET', '/api/debts')).find((x) => x.person === 'Ahmet');
-  await fatih.selectOption('#dlgBody [name=debt_pick]', String(ahmet.id));
+  await fatih.selectOption('#dlgBody [name=debt_pick]', `o${ahmet.id}`);
   await fatih.waitForFunction(() => document.querySelector('#dlgBody').textContent.includes('zurückbekommen'));
   assert.equal(await fatih.inputValue('#dlgBody [name=amount]'), '100', 'Betrag bleibt beim Umschalten');
   await fatih.waitForTimeout(300); // Einblenden abwarten

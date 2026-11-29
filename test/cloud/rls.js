@@ -179,6 +179,29 @@ const assert = require('assert/strict');
   const lvl = (await pg.query('select share_all, share_edit from public.members where user_id = $1', [B])).rows[0];
   assert.deepEqual([lvl.share_all, lvl.share_edit], [false, false], 'alte Abschaltung nimmt auch Ändern zurück');
   assert.equal((await as(A, `update user_data set data = 'X' where user_id = $1 returning 1`, [B])).length, 0);
+  // Gemeinsame Einträge: Haushalts-Datenbank für alle im Haushalt, nicht für Fremde
+  await as(A, `insert into public.household_data (household_id, data) values ($1, 'HH')`, [hhA]);
+  assert.equal((await as(B, `update public.household_data set data = 'HH-B', version = 2 where household_id = $1 returning 1`, [hhA])).length, 1, 'Partner darf ändern');
+  assert.equal((await as(E, `select * from public.household_data where household_id = $1`, [hhA])).length, 0, 'Fremde sehen nichts');
+  assert.equal((await as(E, `update public.household_data set data = 'X' where household_id = $1 returning 1`, [hhA])).length, 0);
+  await assert.rejects(as(E, `insert into public.household_data (household_id, data) values ($1, 'X')`, [hhA]), /row-level|duplicate/);
+  assert.equal((await as(A, `delete from public.household_data where household_id = $1 returning 1`, [hhA]).catch(() => [])).length, 0, 'löschen nicht erlaubt');
+  // Belege gemeinsamer Einträge
+  await as(B, `insert into storage.objects (bucket_id, name) values ('belege', $1)`, [`${B}/gemeinsam.jpg`]);
+  assert.equal((await as(A, `select 1 from storage.objects where name = $1`, [`${B}/gemeinsam.jpg`])).length, 0, 'vor dem Teilen privat');
+  await assert.rejects(as(A, `insert into public.shared_files (path) values ($1)`, [`${B}/gemeinsam.jpg`]), /row-level/, 'nur eigene Dateien teilen');
+  await as(B, `insert into public.shared_files (path) values ($1)`, [`${B}/gemeinsam.jpg`]);
+  assert.equal((await as(A, `select 1 from storage.objects where name = $1`, [`${B}/gemeinsam.jpg`])).length, 1, 'geteilt: sichtbar');
+  assert.equal((await as(E, `select 1 from storage.objects where name = $1`, [`${B}/gemeinsam.jpg`])).length, 0, 'Fremde nicht');
+  assert.equal((await as(A, `delete from storage.objects where name = $1 returning 1`, [`${B}/gemeinsam.jpg`])).length, 1, 'mit dem Eintrag löschbar');
+  // Verlauf: lesbar im Haushalt, nur unter eigenem Namen schreiben, nicht änderbar
+  await as(B, `insert into public.activity (item, text) values ('debt:1', 'hat 200,00 € bezahlt')`);
+  await assert.rejects(as(B, `insert into public.activity (user_id, text) values ($1, 'gefälscht')`, [A]), /row-level/, 'nicht im Namen anderer');
+  assert.equal((await as(A, `select text from public.activity`)).map((r) => r.text).join(), 'hat 200,00 € bezahlt');
+  assert.equal((await as(E, `select 1 from public.activity`)).length, 0, 'Fremde sehen den Verlauf nicht');
+  await assert.rejects(as(B, `update public.activity set text = 'anders'`), /permission denied/, 'Verlauf bleibt dokumentiert');
+  await assert.rejects(as(B, `delete from public.activity`), /permission denied/);
+  await as(A, `select public.mark_activity_seen()`);
   // Löschen eines Topfs entfernt seine Ausgaben
   await as(A, `delete from public.pots where id = $1`, [pot]);
   assert.equal((await pg.query('select count(*)::int n from public.pot_entries')).rows[0].n, 0);

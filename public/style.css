@@ -480,3 +480,17 @@ body.editing-other .view-banner { background: #e3f2ff; color: #0b4a7a; }
 .voice-help summary { cursor: pointer; color: var(--primary); font-size: .92rem; }
 .voice-help ul { margin: .4rem 0; padding-left: 1.1rem; }
 .linkish { background: none; border: 0; padding: .15rem 0; color: var(--primary); text-align: left; font: inherit; cursor: pointer; }
+/* Gemeinsame Einträge, Verlauf, Glocke */
+.icon-btn.bell { position: relative; font-size: 1.1rem; }
+.bell-count { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #e5484d;
+  color: #fff; font-size: .7rem; font-weight: 700; line-height: 18px; text-align: center; box-shadow: 0 0 0 2px var(--primary); }
+.pill.shared-pill { background: #e3f2ff; color: #0b4a7a; font-size: .72rem; vertical-align: middle; }
+@media (prefers-color-scheme: dark) { .pill.shared-pill { background: #12324d; color: #bfe0ff; } }
+.info-btn { background: none; border: 1px solid var(--line); border-radius: 50%; width: 24px; height: 24px; padding: 0; font-size: .85rem;
+  line-height: 22px; color: var(--primary); cursor: pointer; vertical-align: middle; }
+li.shared { border-left: 3px solid #4a9be0; }
+.share-toggle { border: 1px solid var(--line); border-radius: 12px; padding: .55rem .7rem; display: grid; gap: .35rem; }
+.share-toggle .check { margin: 0; }
+.activity { list-style: none; margin: 0; padding: 0; display: grid; gap: .1rem; }
+.activity li { padding: .55rem .2rem; border-bottom: 1px solid var(--line); line-height: 1.35; }
+.activity li.mine { opacity: .8; }

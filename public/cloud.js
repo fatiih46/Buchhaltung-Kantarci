@@ -104,6 +104,8 @@
   function reset() {
     if (raw) raw.close();
     raw = db = core = null; auth = member = null; version = 0; savedB64 = null;
+    if (hh && hh.raw) hh.raw.close();
+    hh = null;
     clearTimeout(summaryTimer);
   }
 
@@ -395,6 +397,19 @@
   // Änderung in den Daten des Partners (nur mit Erlaubnis – die Datenbank prüft das selbst noch einmal)
   function mutateView(fn) {
     const v = view;
+    return mutateOther(v, {
+      table: 'user_data', col: 'user_id', id: v.uid, reload: () => loadView(v),
+      saved: () => sb.from('summaries').update({ months: summaryMonths(v.core, v.db), updated_at: new Date().toISOString() })
+        .eq('user_id', v.uid).then(() => {}, () => {}),
+      denied: () => {
+        v.canEdit = false;
+        window.dispatchEvent(new Event('haushalt:viewlocked'));
+        throw new HttpError(403, `${v.name} hat das Ändern ausgeschaltet – du kannst die Einträge nur noch ansehen.`);
+      },
+    }, fn);
+  }
+  // Speichern einer Datenbank, die nicht die eigene ist (Partner oder Haushalt), mit Versionsprüfung
+  function mutateOther(v, t, fn) {
     const run = async () => {
       for (let attempt = 0; ; attempt++) {
         v.removals = [];
@@ -405,29 +420,24 @@
         const bytes = v.raw.export();
         v.raw.exec('PRAGMA foreign_keys = ON');
         const b64 = toB64(bytes);
-        const { data, error } = await sb.from('user_data')
+        const { data, error } = await sb.from(t.table)
           .update({ data: b64, version: v.version + 1, updated_at: new Date().toISOString() })
-          .eq('user_id', v.uid).eq('version', v.version).select('version');
+          .eq(t.col, t.id).eq('version', v.version).select('version');
         if (error) {
-          await loadView(v).catch(() => {});
-          throw new HttpError(503, 'Speichern fehlgeschlagen – bitte Internetverbindung prüfen und erneut versuchen.');
+          await t.reload().catch(() => {});
+          throw error.code ? offline(error) : new HttpError(503, 'Speichern fehlgeschlagen – bitte Internetverbindung prüfen und erneut versuchen.');
         }
         if (data.length) {
           v.version = data[0].version; v.savedB64 = b64;
           const removed = v.removals; v.removals = [];
           if (removed.length) sb.storage.from(BUCKET).remove(removed).catch(() => {});
-          sb.from('summaries').update({ months: summaryMonths(v.core, v.db), updated_at: new Date().toISOString() })
-            .eq('user_id', v.uid).then(() => {}, () => {});
+          if (t.saved) t.saved();
           return result;
         }
-        // nichts gespeichert: entweder hat jemand anderes inzwischen gespeichert – oder die Erlaubnis wurde zurückgenommen
+        // nichts gespeichert: entweder hat jemand anderes inzwischen gespeichert – oder die Erlaubnis fehlt
         const before = v.version;
-        await loadView(v);
-        if (v.version === before) {
-          v.canEdit = false;
-          window.dispatchEvent(new Event('haushalt:viewlocked'));
-          throw new HttpError(403, `${v.name} hat das Ändern ausgeschaltet – du kannst die Einträge nur noch ansehen.`);
-        }
+        await t.reload();
+        if (v.version === before) t.denied();
         if (attempt >= 4) throw new HttpError(409, 'Die Daten wurden gerade auf einem anderen Gerät geändert. Bitte erneut versuchen.');
       }
     };
@@ -435,6 +445,199 @@
     queue = p.catch(() => {});
     return p;
   }
+  // ---------- Gemeinsame Einträge: eigene SQLite-Datenbank des Haushalts (alle dürfen lesen und ändern) ----------
+  let hh = null; // { raw, db, core, version, savedB64, removals }
+  const eur = (n) => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(n || 0);
+  function openCtx(v, bytes) {
+    if (v.raw) v.raw.close();
+    v.raw = bytes ? new SQL.Database(bytes) : new SQL.Database();
+    v.db = wrap(v.raw);
+    v.core = C.createCore(v.db, { removeFile: (p) => v.removals.push(p) });
+    v.core.migrate();
+    if (!v.db.prepare('SELECT 1 FROM users WHERE id = 1').get()) {
+      v.db.prepare("INSERT OR IGNORE INTO households (id, name, invite_code) VALUES (1, 'haushalt', 'HAUSHALT')").run();
+      v.db.prepare("INSERT INTO users (id, household_id, name, email, pw_hash) VALUES (1, 1, 'haushalt', '', '')").run();
+    }
+  }
+  async function loadHH() {
+    const v = hh || { raw: null, removals: [] };
+    const { data, error } = await sb.from('household_data').select('data, version').eq('household_id', member.household_id).maybeSingle();
+    if (error) throw offline(error);
+    if (data) {
+      openCtx(v, fromB64(data.data));
+      v.version = data.version; v.savedB64 = data.data;
+    } else {
+      openCtx(v, null);
+      const bytes = v.raw.export(); v.raw.exec('PRAGMA foreign_keys = ON');
+      const b64 = toB64(bytes);
+      const ins = await sb.from('household_data').insert({ household_id: member.household_id, data: b64, version: 1 });
+      if (ins.error) {
+        if (ins.error.code === '23505') { hh = v; return loadHH(); }
+        throw offline(ins.error);
+      }
+      v.version = 1; v.savedB64 = b64;
+    }
+    hh = v;
+  }
+  // vor dem Anzeigen: hat jemand anderes inzwischen etwas Gemeinsames geändert?
+  async function freshHH() {
+    if (!hh) return loadHH();
+    const { data } = await sb.from('household_data').select('version').eq('household_id', member.household_id).maybeSingle();
+    if (data && data.version !== hh.version) await loadHH();
+  }
+  const hhTarget = () => ({
+    table: 'household_data', col: 'household_id', id: member.household_id, reload: loadHH,
+    denied: () => { throw new HttpError(403, 'Gemeinsame Einträge konnten nicht gespeichert werden. Bitte supabase/setup.sql erneut ausführen.'); },
+  });
+  const mutateHH = (fn) => mutateOther(hh, hhTarget(), fn);
+
+  // ---------- Verlauf: wer hat wann was gemacht ----------
+  async function logActivity(item, text) {
+    if (!member) return;
+    await sb.from('activity').insert({ household_id: member.household_id, user_id: auth.uid, item: String(item || '').slice(0, 80), text: String(text).slice(0, 300) })
+      .then(() => {}, () => {});
+  }
+  Cloud.activity = async ({ item } = {}) => {
+    await init();
+    await ensureData();
+    let q = sb.from('activity').select('id, user_id, item, text, at');
+    if (item) q = q.eq('item', item);
+    const [acts, members] = await Promise.all([q.order('at', { ascending: false }).limit(300),
+      sb.from('members').select('user_id, name, activity_seen_at')]);
+    if (acts.error || members.error) throw offline(acts.error || members.error);
+    const names = Object.fromEntries(members.data.map((m) => [m.user_id, m.name]));
+    const seenAt = members.data.find((m) => m.user_id === auth.uid)?.activity_seen_at || null;
+    const list = acts.data.map((a) => ({ id: a.id, item: a.item, text: a.text, at: a.at, mine: a.user_id === auth.uid,
+      who: a.user_id ? (names[a.user_id] || 'gelöschtes Konto') : 'gelöschtes Konto' }));
+    return { list, unseen: list.filter((a) => !a.mine && (!seenAt || a.at > seenAt)).length };
+  };
+  Cloud.markActivitySeen = async () => { await sb.rpc('mark_activity_seen'); };
+
+  // ---------- Schuld/Forderung zwischen „nur ich“ und „gemeinsam“ verschieben ----------
+  function readDebt(d0, id) {
+    const debt = d0.prepare('SELECT * FROM debts WHERE id = ?').get(id);
+    if (!debt) throw new HttpError(404, 'Nicht gefunden.');
+    const payments = d0.prepare('SELECT * FROM debt_payments WHERE debt_id = ? ORDER BY id').all(id);
+    const atts = d0.prepare(`SELECT * FROM attachments WHERE (owner_type = 'debt' AND owner_id = ?)
+      OR (owner_type = 'debt_payment' AND owner_id IN (SELECT id FROM debt_payments WHERE debt_id = ?)) ORDER BY id`).all(id, id);
+    return { debt, payments, atts };
+  }
+  function insertRow(d1, table, row) {
+    const keys = Object.keys(row);
+    return Number(d1.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`)
+      .run(...keys.map((k) => row[k])).lastInsertRowid);
+  }
+  function writeDebt(d1, pack, shared) {
+    const { id: _old, ...debt } = pack.debt;
+    debt.user_id = ME.id;
+    if (shared) { debt.auto_pay = 0; debt.in_budget = 0; } // gemeinsame Schulden laufen nicht über ein persönliches Monatsbudget
+    const newId = insertRow(d1, 'debts', debt);
+    const payIds = {};
+    for (const p of pack.payments) {
+      const { id: pid, ...rest } = p;
+      payIds[pid] = insertRow(d1, 'debt_payments', { ...rest, debt_id: newId, entry_id: null });
+    }
+    for (const a of pack.atts) {
+      const { id: _a, ...rest } = a;
+      insertRow(d1, 'attachments', { ...rest, user_id: ME.id, owner_id: a.owner_type === 'debt' ? newId : payIds[a.owner_id] });
+    }
+    return newId;
+  }
+  function dropDebt(d0, id) { // ohne die Dateien zu löschen – die gehören jetzt zur Kopie
+    d0.prepare(`DELETE FROM attachments WHERE (owner_type = 'debt' AND owner_id = ?)
+      OR (owner_type = 'debt_payment' AND owner_id IN (SELECT id FROM debt_payments WHERE debt_id = ?))`).run(id, id);
+    d0.prepare('DELETE FROM debt_payments WHERE debt_id = ?').run(id);
+    d0.prepare('DELETE FROM debts WHERE id = ?').run(id);
+  }
+  const debtLabel = (d) => `${d.person}${d.title ? ` – ${d.title}` : ''}`;
+  Cloud.shareDebt = async (id) => {
+    await init(); await ensureData();
+    if (view) throw new HttpError(400, 'Bitte zuerst oben zu „meine Daten“ wechseln.');
+    await loadHH();
+    await queue;
+    const pack = readDebt(db, Number(id));
+    // Belege bleiben, wo sie sind – der Haushalt darf sie ab jetzt ansehen
+    for (const a of pack.atts) await sb.from('shared_files').insert({ path: a.file_path, household_id: member.household_id }).then(() => {}, () => {});
+    const newId = await mutateHH((v) => writeDebt(v.db, pack, true));
+    await mutate(() => dropDebt(db, Number(id)));
+    await logActivity(`debt:${newId}`, `hat „${debtLabel(pack.debt)}“ gemeinsam gemacht – alle im Haushalt dürfen jetzt ändern`);
+    return { ok: true, id: newId };
+  };
+  Cloud.unshareDebt = async (id) => {
+    await init(); await ensureData();
+    if (view) throw new HttpError(400, 'Bitte zuerst oben zu „meine Daten“ wechseln.');
+    await loadHH();
+    const pack = readDebt(hh.db, Number(id));
+    const newId = await mutate(() => writeDebt(db, pack, false));
+    await mutateHH((v) => dropDebt(v.db, Number(id)));
+    await logActivity(`debt:${id}`, `hat „${debtLabel(pack.debt)}“ wieder privat gemacht – jetzt nur noch bei ${member.name}`);
+    return { ok: true, id: newId };
+  };
+
+  // gebuchte Geldbewegung zu einer gemeinsamen Schuld landet im eigenen Monat (wie bei eigenen Schulden)
+  function bookOwnDebtMovement(d, type, date, amount, note) {
+    const isDebt = d.direction === 'schuld';
+    const increase = type === 'erhoehung';
+    const incoming = isDebt ? increase : !increase;
+    const text = isDebt ? (increase ? `Geliehen von ${d.person}` : `Rückzahlung an ${d.person}`)
+      : (increase ? `Verliehen an ${d.person}` : `Rückzahlung von ${d.person}`);
+    return mutate(() => {
+      const found = core.match('POST', '/api/entries');
+      return found.route.handler({ user: ME, params: {}, query: new URLSearchParams(), body: {
+        date, amount, shop: d.person, kind: incoming ? 'weniger' : 'mehr',
+        category: isDebt && !increase ? 'Schulden & Raten' : 'Geliehenes / Rückzahlungen',
+        note: `${text} (gemeinsam)${note ? ' – ' + note : ''}` } });
+    });
+  }
+  const HH_PATHS = /^\/api\/(debts|payments|attachments|files)(\/|$)/;
+  async function hhApi(method, path, input, query) {
+    if (!HH_PATHS.test(path)) throw new HttpError(404, 'Nicht gefunden.');
+    await freshHH();
+    if (path === '/api/attachments' && method === 'GET') return attachments(query, hh);
+    const found = hh.core.match(method, path);
+    if (!found) throw new HttpError(404, 'Nicht gefunden.');
+    if (method === 'GET') return clone(found.route.handler({ user: ME, body: input, params: found.params, query }));
+    const before = hh.core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query, body: {} });
+    const debtOf = (id) => before.find((d) => d.id === Number(id));
+    const body = { ...input };
+    let book = null;
+    if (path === '/api/debts' || /^\/api\/debts\/\d+$/.test(path)) { body.auto_pay = false; body.in_budget = false; }
+    if (path === '/api/debts' && method === 'POST' && body.book) { book = 'erhoehung'; }
+    const pay = path.match(/^\/api\/debts\/(\d+)\/payments$/);
+    if (pay && body.book) book = body.type === 'erhoehung' ? 'erhoehung' : 'zahlung';
+    if (pay) body.note = `${String(body.note || '').trim().slice(0, 150)}${body.note ? ' · ' : ''}eingetragen von ${member.name}`;
+    delete body.book;
+    const result = await mutateHH((v) => {
+      const f = v.core.match(method, path);
+      return f.route.handler({ user: ME, body, params: f.params, query });
+    });
+    // Verlauf schreiben
+    const after = hh.core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query, body: {} });
+    const now = (id) => after.find((d) => d.id === Number(id));
+    let m;
+    if (path === '/api/debts' && method === 'POST') {
+      const d = now(result.id);
+      await logActivity(`debt:${result.id}`, `hat ${d.direction === 'schuld' ? 'die gemeinsame Schuld' : 'die gemeinsame Forderung'} „${debtLabel(d)}“ über ${eur(d.amount)} angelegt`);
+      if (book) await bookOwnDebtMovement(d, 'erhoehung', d.start_date || C.dateStr(new Date().toISOString().slice(0, 10)), d.amount, d.title);
+    } else if ((m = path.match(/^\/api\/debts\/(\d+)$/))) {
+      const d = debtOf(m[1]);
+      if (d) await logActivity(`debt:${d.id}`, method === 'DELETE' ? `hat „${debtLabel(d)}“ gelöscht` : `hat „${debtLabel(now(d.id) || d)}“ geändert`);
+    } else if (pay) {
+      const d = now(pay[1]);
+      const amount = C.num(input.amount, 'Betrag');
+      const what = body.type === 'erhoehung' ? `um ${eur(amount)} erhöht` : `${eur(amount)} ${d.direction === 'schuld' ? 'zurückgezahlt' : 'zurückbekommen'}`;
+      await logActivity(`debt:${d.id}`, `hat bei „${debtLabel(d)}“ ${what} – jetzt offen ${eur(Math.max(0, d.remaining))}`);
+      if (book) await bookOwnDebtMovement(d, book, body.date || input.date, amount, String(input.note || '').trim());
+    } else if ((m = path.match(/^\/api\/payments\/(\d+)$/))) {
+      const d = before.find((x) => x.payments.some((p) => p.id === Number(m[1])));
+      const p = d && d.payments.find((x) => x.id === Number(m[1]));
+      if (d) await logActivity(`debt:${d.id}`, `hat bei „${debtLabel(d)}“ den Eintrag über ${eur(p.amount)} vom ${p.date.split('-').reverse().join('.')} gelöscht`);
+    } else if (path.startsWith('/api/files/')) {
+      await logActivity('', 'hat einen Beleg bei einem gemeinsamen Eintrag gelöscht');
+    }
+    return result;
+  }
+
   // Zuordnung lernen: Wörter einer bestätigten Ausgabe merkt sich der Topf (für alle im Haushalt)
   Cloud.learnPotWords = async (potId, text) => {
     const words = window.HaushaltReceipt.significantWords(text);
@@ -448,6 +651,15 @@
       if (next.length !== known.length) await sb.from('pots').update({ keywords: next }).eq('id', p.id);
     }
   };
+  const NOUNS = { entries: 'einen Eintrag', fixed: 'Fixkosten', incomes: 'Einkommen', debts: 'eine Schuld/Forderung', payments: 'eine Zahlung',
+    birthdays: 'einen Geburtstag', gifts: 'ein Geschenk', assets: 'Vermögen', zakat: 'Zekât', files: 'einen Beleg', settings: 'Einstellungen' };
+  function describeChange(method, path, input) {
+    const noun = NOUNS[path.split('/')[2]] || 'etwas';
+    const verb = method === 'POST' ? 'hinzugefügt' : method === 'DELETE' ? 'gelöscht' : 'geändert';
+    const amount = input && input.amount ? ` (${eur(Number(String(input.amount).replace(/\./g, '').replace(',', '.')) || 0)})` : '';
+    const what = input && (input.shop || input.name || input.person || input.note) ? ` „${String(input.shop || input.name || input.person || input.note).slice(0, 40)}“` : '';
+    return `${noun}${what}${amount} ${verb}`;
+  }
   const readOnly = () => new HttpError(403, `Du siehst gerade die Einträge von ${view.name} – ändern kann nur ${view.name} selbst (außer ${view.name} erlaubt es unter ⚙). Oben auf „Meine Daten“ wechseln.`);
   const viewLocked = () => view && !view.canEdit;
   async function setShare(input) {
@@ -528,6 +740,7 @@
       categories: f.categories, keywords: f.keywords, created_by: auth.uid,
       plan: [{ from: f.month, amount: f.amount, carryover: f.carryover }] }).select('id');
     if (error) throw offline(error);
+    await logActivity(`pot:${data[0].id}`, `hat das gemeinsame Budget ${f.icon} „${f.name}“ mit ${eur(f.amount)} im Monat angelegt`);
     return { ok: true, id: data[0].id };
   }
   async function updatePot(id, body) {
@@ -538,9 +751,20 @@
     const { error } = await sb.from('pots').update({ name: f.name, icon: f.icon, categories: f.categories, keywords: f.keywords,
       plan: C.potPlanUpdate(cur.data.plan, f.month, f.amount, f.carryover, f.reason) }).eq('id', id);
     if (error) throw offline(error);
+    await logActivity(`pot:${id}`, `hat das Budget ${f.icon} „${f.name}“ geändert (${eur(f.amount)} im Monat)${f.reason ? ` – Grund: ${f.reason}` : ''}`);
     return { ok: true };
   }
   async function deletePotRow(table, id) {
+    // für den Verlauf: was wird gelöscht?
+    let info = '', item = '';
+    if (table === 'pots') {
+      const p = (await sb.from('pots').select('name, icon').eq('id', id).maybeSingle()).data;
+      if (p) { info = `hat das Budget ${p.icon} „${p.name}“ gelöscht`; item = `pot:${id}`; }
+    } else {
+      const e = (await sb.from('pot_entries').select('pot_id, amount, shop, kind').eq('id', id).maybeSingle()).data;
+      const p = e && (await sb.from('pots').select('name, icon').eq('id', e.pot_id).maybeSingle()).data;
+      if (e && p) { info = `hat bei ${p.icon} „${p.name}“ ${e.kind === 'korrektur' ? 'die Korrektur' : 'die Ausgabe'} über ${eur(Math.abs(e.amount))}${e.shop ? ` (${e.shop})` : ''} gelöscht`; item = `pot:${e.pot_id}`; }
+    }
     // Kassenbons zuerst löschen (solange die Ausgabe noch existiert, erlaubt das die Regel dem ganzen Haushalt)
     const paths = table === 'pot_entries'
       ? [(await sb.from('pot_entries').select('file_path').eq('id', id).maybeSingle()).data?.file_path].filter(Boolean)
@@ -548,6 +772,7 @@
     if (paths.length) await sb.storage.from(BUCKET).remove(paths).catch(() => {});
     const { error } = await sb.from(table).delete().eq('id', id);
     if (error) throw offline(error);
+    if (info) await logActivity(item, info);
     return { ok: true };
   }
   // Ausgabe aus der Kasse, optional mit Kassenbon-Foto (liegt im eigenen Ordner, der Haushalt darf es ansehen)
@@ -581,6 +806,11 @@
       if (filePath) sb.storage.from(BUCKET).remove([filePath]).catch(() => {});
       throw offline(error);
     }
+    const pot = (await sb.from('pots').select('name, icon').eq('id', body.pot_id).maybeSingle()).data;
+    const where = pot ? `${pot.icon} „${pot.name}“` : 'einem Budget';
+    await logActivity(`pot:${body.pot_id}`, kind === 'korrektur'
+      ? `hat bei ${where} ${eur(Math.abs(amount))} ${amount > 0 ? 'hinzugefügt' : 'abgezogen'} – Grund: ${String(body.note).trim()}`
+      : `hat ${eur(amount)} bei ${where} eingetragen${body.shop ? ` (${String(body.shop).trim()})` : ''}`);
     return { ok: true };
   };
 
@@ -605,6 +835,7 @@
     if (adminUser && method === 'DELETE' && !adminUser[2]) return adminRpc('admin_delete_user', { p_user: adminUser[1] });
     if (path === '/api/me') return me();
     await ensureData();
+    if (path.startsWith('/api/hh/')) return hhApi(method, path.replace('/api/hh/', '/api/'), input, u.searchParams);
     if (path === '/api/household') return household(u.searchParams);
     if (path === '/api/pots' && method === 'GET') return potsFor(u.searchParams);
     if (path === '/api/pots' && method === 'POST') return createPot(input);
@@ -622,7 +853,21 @@
         return found.route.handler({ user: ME, body: input, params: found.params, query: u.searchParams });
       };
       if (method === 'GET') { await queue; return clone(callView(view)); }
-      return mutateView(callView);
+      const res = await mutateView(callView);
+      await logActivity(`user:${view.uid}`, `hat bei ${view.name} ${describeChange(method, path, input)}`);
+      return res;
+    }
+    // eigene Schulden + gemeinsame (👥) in einer Liste
+    if (path === '/api/debts' && method === 'GET') {
+      await queue;
+      const own = clone(core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query: u.searchParams, body: {} }));
+      let shared = [];
+      try {
+        await freshHH();
+        shared = clone(hh.core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query: u.searchParams, body: {} }))
+          .map((d) => ({ ...d, shared: true }));
+      } catch { /* Haushalts-Datenbank noch nicht eingerichtet – nur eigene anzeigen */ }
+      return [...own, ...shared];
     }
     if (!core.match(method, path)) throw new HttpError(404, 'Nicht gefunden.');
     const call = () => {
@@ -636,8 +881,11 @@
   Cloud.upload = async (type, id, file) => {
     await init();
     await ensureData();
-    if (viewLocked()) throw readOnly();
-    const target = view ? { uid: view.uid, core: view.core } : { uid: auth.uid, core };
+    const shared = String(type).startsWith('hh:');
+    if (shared) { type = type.slice(3); await freshHH(); }
+    else if (viewLocked()) throw readOnly();
+    // gemeinsame Einträge: Datei im eigenen Ordner, für den Haushalt freigegeben
+    const target = shared ? { uid: auth.uid, core: hh.core } : view ? { uid: view.uid, core: view.core } : { uid: auth.uid, core };
     const query = new URLSearchParams({ type, id: String(id) });
     const o = target.core.attOwner(ME.id, query);
     if (target.core.attCount(o.type, o.id) >= target.core.MAX_FILES_PER_ITEM) throw new HttpError(400, `Maximal ${target.core.MAX_FILES_PER_ITEM} Belege pro Eintrag.`);
@@ -658,6 +906,13 @@
       return { ok: true, id: newId };
     };
     try {
+      if (shared) {
+        const reg = await sb.from('shared_files').insert({ path, household_id: member.household_id });
+        if (reg.error) throw offline(reg.error);
+        const res = await mutateHH((v) => insert(v.core, v.db));
+        await logActivity(type === 'debt' ? `debt:${id}` : '', 'hat einen Beleg zu einem gemeinsamen Eintrag hinzugefügt');
+        return res;
+      }
       return await (view ? mutateView((v) => insert(v.core, v.db)) : mutate(() => insert(core, db)));
     } catch (err) {
       sb.storage.from(BUCKET).remove([path]).catch(() => {});
@@ -679,6 +934,10 @@
       const { data } = await sb.from('user_data').select('version').eq('user_id', auth.uid).maybeSingle();
       let changed = false;
       if (data && data.version !== version) { await loadData(); changed = true; }
+      if (hh) {
+        const h = await sb.from('household_data').select('version').eq('household_id', member.household_id).maybeSingle();
+        if (h.data && h.data.version !== hh.version) { await loadHH(); changed = true; }
+      }
       if (view) {
         const v = await sb.from('user_data').select('version').eq('user_id', view.uid).maybeSingle();
         if (v.data && v.data.version !== view.version) { await loadView(view); changed = true; }
