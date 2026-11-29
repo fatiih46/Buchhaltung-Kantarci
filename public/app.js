@@ -241,6 +241,8 @@ function authMessage(err) {
 
 // ---------- Navigation ----------
 $$('[data-tab]').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+const SECTION_TITLE = { kosten: '💶 Einnahmen & Kosten', stats: '📊 Auswertung', schuld: '📉 Schulden & Forderungen',
+  vermoegen: '🥇 Vermögen & Gold', zekat: '🕌 Zekât', geburtstag: '🎂 Geburtstage & Geschenke', household: '🏠 Haushalt', account: '⚙ Mein Konto' };
 // Schulden, Forderungen, Vermögen, Zekât und Geburtstage teilen sich eine Ansicht
 const LIST_TABS = ['schuld', 'forderung', 'vermoegen', 'zekat', 'geburtstag'];
 function switchTab(tab) {
@@ -250,9 +252,9 @@ function switchTab(tab) {
   const view = LIST_TABS.includes(tab) ? 'lists' : tab;
   $$('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $$('[data-view]').forEach((s) => { s.hidden = s.dataset.view !== view; });
-  // gewählten Bereich in der Leiste sichtbar machen (am Handy wird sie seitlich gewischt)
-  const btn = $(`.topnav [data-tab="${tab}"]`);
-  if (btn) btn.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  // keine Reiter mehr: auf der Startseite Kacheln, in einem Bereich oben „← Start“
+  $('#backbar').hidden = tab === 'overview';
+  $('#sectionTitle').textContent = SECTION_TITLE[tab] || '';
   render();
   window.scrollTo(0, 0);
 }
@@ -467,7 +469,7 @@ async function renderOverview() {
   $('#dueNote').hidden = !s.dueThisMonth.length;
   $('#dueNote').innerHTML = s.dueThisMonth.length ? `📅 Diesen Monat fällig: ${s.dueThisMonth
     .map((d) => `<strong>${esc(d.name)}</strong> ${fmt(d.amount)}`).join(', ')} – ist bei den Fixkosten schon abgezogen.` : '';
-  renderTeaser(s);
+  renderTiles(s);
   renderFixVar(s);
   const max = Math.max(1, ...s.categories.map((c) => c.fixed + Math.max(c.budget, c.spent)));
   $('#catEmpty').hidden = s.categories.length > 0;
@@ -494,6 +496,69 @@ async function renderOverview() {
     </div>`;
   }).join('');
 }
+// ---------- Startseite: Kacheln („Sprechblasen“) – alles auf einen Blick, antippen öffnet den Bereich ----------
+const TILES = [
+  { key: 'kosten', icon: '💶', title: 'Einnahmen & Kosten', tone: 'green' },
+  { key: 'kasse', icon: '🧺', title: 'Gemeinsame Budgets', tone: 'teal', cloud: true },
+  { key: 'schuld', icon: '📉', title: 'Schulden & Forderungen', tone: 'red' },
+  { key: 'geburtstag', icon: '🎂', title: 'Geburtstage & Geschenke', tone: 'pink' },
+  { key: 'vermoegen', icon: '🥇', title: 'Vermögen & Gold', tone: 'gold' },
+  { key: 'zekat', icon: '🕌', title: 'Zekât', tone: 'purple' },
+  { key: 'stats', icon: '📊', title: 'Auswertung', tone: 'blue' },
+  { key: 'household', icon: '🏠', title: 'Haushalt', tone: 'orange' },
+];
+function renderTiles(s) {
+  const cloud = !!window.Cloud?.enabled;
+  const v = {
+    kosten: [`${fmt(s.fixedTotal + s.spent)}`, `Fix ${fmt(s.fixedTotal)} · Variabel ${fmt(s.spent)}`],
+    kasse: ['…', ''],
+    schuld: s.debtsOpen > 0 || s.receivablesOpen > 0
+      ? [`${fmt(s.debtsOpen)} offen`, s.receivablesOpen > 0 ? `bekomme ${fmt(s.receivablesOpen)} zurück` : 'nichts zu bekommen']
+      : ['Nichts offen 🎉', 'Tippen zum Eintragen'],
+    geburtstag: s.upcomingBirthdays.length
+      ? [esc(s.upcomingBirthdays[0].name), `${inDays(s.upcomingBirthdays[0].daysUntil)}${s.upcomingBirthdays.length > 1 ? ` · +${s.upcomingBirthdays.length - 1} weitere` : ''}`]
+      : ['Keiner bald', 'nächste 30 Tage'],
+    vermoegen: s.assetsTotal > 0 ? [fmt(s.assetsTotal), 'nur zur Übersicht'] : ['–', 'Konten, Gold & Co.'],
+    zekat: s.zakatOpen > 0 ? [`noch ${fmt(s.zakatOpen)}`, 'zu geben'] : ['alles gegeben ✓', 'Zahlungen & Nachweis'],
+    stats: [fmt(s.spent), 'diesen Monat ausgegeben'],
+    household: cloud ? ['…', ''] : ['', 'gemeinsamer Überblick'],
+  };
+  $('#tiles').innerHTML = TILES.filter((t) => !t.cloud || cloud).map((t) => `
+    <button type="button" class="tile tone-${t.tone}" data-tile="${t.key}">
+      <span class="tile-icon" aria-hidden="true">${t.icon}</span>
+      <span class="tile-title">${t.title}</span>
+      <span class="tile-value" data-tile-value>${v[t.key][0]}</span>
+      <span class="tile-sub" data-tile-sub>${v[t.key][1]}</span>
+    </button>`).join('');
+  const fill = (key, value, sub) => {
+    const el = $(`#tiles [data-tile="${key}"]`);
+    if (!el) return;
+    $('[data-tile-value]', el).innerHTML = value;
+    $('[data-tile-sub]', el).innerHTML = sub;
+  };
+  // was die Monatsrechnung nicht mitliefert, kommt nach
+  if (cloud) {
+    api('GET', `/api/pots?month=${state.month}`).then((k) => {
+      const active = k.pots.filter((p) => p.active);
+      fill('kasse', active.length ? `noch ${fmt(k.totals.available)}` : 'Noch keins',
+        active.length ? `von ${fmt(k.totals.amount + k.totals.carryIn)} · ${active.length} Budget${active.length === 1 ? '' : 's'}` : 'z. B. Tanken, Einkaufen');
+    }).catch(() => fill('kasse', '–', ''));
+    api('GET', `/api/household?month=${state.month}`).then((h) => {
+      fill('household', h.members.length > 1 ? `${fmt(h.total.available)}` : 'Nur du', h.members.length > 1 ? `zusammen verfügbar · ${h.members.map((m) => esc(m.name)).join(', ')}` : 'Partner/in einladen');
+    }).catch(() => fill('household', '–', ''));
+  }
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('[data-tile]');
+  if (!t) return;
+  if (t.dataset.tile === 'kasse') {
+    state.kosten = 'fix';
+    switchTab('kosten');
+    setTimeout(() => $('#kasseBox')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350);
+    return;
+  }
+  switchTab(t.dataset.tile);
+});
 // Tabelle: pro Kategorie Fixkosten und variable Kosten (ausgegeben, bei Budget „von …“)
 function renderFixVar(s) {
   const rows = s.categories.filter((c) => c.fixed || c.spent || c.budget)
@@ -1626,30 +1691,6 @@ const todayIso = () => todayInMonth(new Date().toISOString().slice(0, 7));
 const GIFT_STATUS = { offen: 'noch offen', idee: 'Idee', gekauft: 'gekauft', verschenkt: 'verschenkt' };
 const inDays = (n) => n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`;
 
-function renderTeaser(s) {
-  const show = s.debtsOpen > 0 || s.receivablesOpen > 0 || s.zakatOpen > 0 || s.assetsTotal > 0 || s.upcomingBirthdays.length > 0;
-  $('#listsTeaser').hidden = !show;
-  if (!show) return;
-  $('#teaserCalc').innerHTML =
-    (s.debtsOpen > 0 ? `<dt>Offene Schulden</dt><dd class="neg">${fmt(s.debtsOpen)}</dd>` : '') +
-    (s.receivablesOpen > 0 ? `<dt>Bekomme ich zurück</dt><dd class="pos">${fmt(s.receivablesOpen)}</dd>` : '') +
-    (s.zakatOpen > 0 ? `<dt>Zekât noch zu geben</dt><dd>${fmt(s.zakatOpen)}</dd>` : '') +
-    (s.assetsTotal > 0 ? `<dt>Vermögen <span class="muted small">(nur Übersicht)</span></dt><dd>${fmt(s.assetsTotal)}</dd>` : '');
-  $('#teaserBirthdays').innerHTML = s.upcomingBirthdays.map((b) => `
-    <li data-goto-lists="geburtstag">
-      <div class="main"><div class="title">🎂 ${esc(b.name)}${b.turns ? ` (wird ${b.turns})` : ''}</div>
-        <div class="meta">${fmtDate(b.nextDate)} · ${inDays(b.daysUntil)}</div></div>
-      <span class="pill ${b.gift?.status || 'offen'}">${b.gift?.idea ? esc(b.gift.idea) : 'kein Geschenk'}</span>
-    </li>`).join('');
-}
-document.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-goto-lists]');
-  if (!el) return;
-  if (el.dataset.gotoLists) state.list = el.dataset.gotoLists;
-  else if (!$('#teaserCalc').innerHTML) state.list = 'geburtstag';
-  switchTab(state.list);
-});
-
 $('#listAdd').addEventListener('click', () => {
   if (state.list === 'geburtstag') openBirthdayDialog();
   else if (state.list === 'zekat') openZakatYearDialog();
@@ -1889,21 +1930,18 @@ async function renderBirthdays() {
   $('#listBody').innerHTML = list.map((b) => {
     const d = new Date(b.nextDate + 'T00:00');
     const g = b.gift;
-    const giftText = g && g.idea ? esc(g.idea) : 'Noch kein Geschenk geplant';
+    const giftText = g && g.idea ? esc(g.idea) : g && g.cost ? 'Geschenk' : 'Noch kein Geschenk geplant';
     const money = g ? (g.price ? fmt(g.price) : g.budget ? `Budget ${fmt(g.budget)}` : '') : '';
     const paidLine = g && g.paid > 0 ? `<div class="meta">💶 bezahlt <strong class="num">${fmt(g.paid)}</strong>${g.cost ? ` von ${fmt(g.cost)} · offen <strong class="num ${g.open > 0 ? 'neg' : 'pos'}">${fmt(g.open)}</strong>` : ''}</div>
         ${g.cost ? `<div class="progress"><i style="width:${Math.min(100, (g.paid / g.cost) * 100)}%"></i></div>` : ''}` : '';
     return `<li data-id="${b.id}" class="${b.shared ? 'shared' : ''}">
       <div class="date-badge ${b.daysUntil <= 14 ? 'soon' : ''}"><b>${d.getDate()}</b><small>${d.toLocaleDateString('de-DE', { month: 'short' })}</small></div>
       <div class="grow">
-        <div class="title">${esc(b.name)}${shareBadge(b, 'birthdays', b.name)}</div>
+        <div class="title">${esc(b.name)} <span class="pill ${g?.status || 'offen'}">${GIFT_STATUS[g?.status || 'offen']}</span>${shareBadge(b, 'birthdays', b.name)}</div>
         <div class="meta">${b.turns ? `wird ${b.turns} · ` : ''}${inDays(b.daysUntil)}</div>
         <div class="meta">🎁 ${giftText}${money ? ' · ' + money : ''}</div>
         ${paidLine}
-      </div>
-      <div class="row-actions">
-        <span class="pill ${g?.status || 'offen'}">${GIFT_STATUS[g?.status || 'offen']}</span>
-        <button type="button" class="btn small" data-gift-pay="${b.id}">＋ Zahlung</button>
+        <button type="button" class="btn small gift-pay-btn" data-gift-pay="${b.id}">＋ Zahlung${g && g.paid > 0 ? '' : ' / Anzahlung'}</button>
       </div>
       ${delBtn(`/api/birthdays/${b.id}`, b.name, 'Die geplanten Geschenke werden auch gelöscht.')}
     </li>`;

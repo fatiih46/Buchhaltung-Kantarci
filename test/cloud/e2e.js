@@ -48,6 +48,14 @@ function staticServer() {
   }
   const api = (page, m, u, b) => page.evaluate(([m, u, b]) => api(m, u, b), [m, u, b]);
   const apiErr = (page, m, u, b) => page.evaluate(([m, u, b]) => api(m, u, b).then(() => null, (e) => e.message), [m, u, b]);
+  // wie ein Mensch: zurück zur Startseite und die Kachel antippen
+  const go = async (page, tab) => {
+    if (await page.isVisible('#backbar')) await page.click('#backbar .back-btn');
+    if (tab === 'overview') return page.waitForSelector('#tiles [data-tile]');
+    await page.waitForSelector(`#tiles [data-tile=${tab}]`);
+    await page.click(`#tiles [data-tile=${tab}]`);
+    await page.waitForSelector('#backbar:not([hidden])');
+  };
   const shot = (page, name, full = false) => (OUT ? page.screenshot({ path: path.join(OUT, name), fullPage: full }) : null);
   const userDb = async (email) => {
     const SQL = await initSqlJs();
@@ -199,7 +207,7 @@ function staticServer() {
   assert.match(await fatih.textContent('#adminStats'), /Aktiv \(7 Tage\)\s*2/);
   await fatih.waitForTimeout(250);
   await shot(fatih, 'cloud-15-nutzer-uebersicht.png');
-  await fatih.click('.topnav [data-tab=overview]');
+  await go(fatih, 'overview');
   // bestehendes Konto ohne Zustimmung (neue Bedingungen): einmal akzeptieren – oder ablehnen und abmelden
   const resetTerms = () => frau.evaluate(() => { const s = JSON.parse(localStorage.getItem('fake-sb-session')); s.user.user_metadata.accepted_terms_v2 = null; localStorage.setItem('fake-sb-session', JSON.stringify(s)); Object.keys(localStorage).filter((k) => k.startsWith('nutzungsbedingungen-')).forEach((k) => localStorage.setItem(k, '0')); });
   backend.users.get('frau@example.com').meta.accepted_terms_v2 = null;
@@ -645,8 +653,8 @@ ${dd}      17:12
   await frau.waitForSelector('#app:not([hidden])');
   await frau.waitForTimeout(300);
   assert.equal(await frau.isVisible('#viewAs'), false);
-  await fatih.click('.topnav [data-tab=overview]');
-  await frau.click('.topnav [data-tab=overview]');
+  await go(fatih, 'overview');
+  await go(frau, 'overview');
 
   // ---------- 6h. 👥 Gemeinsam – bei jeder Sache: Schalter, „zählt bei“, Pflicht-Begründung, Verlauf, 🔔 ----------
   const OFF = 1000000;
@@ -842,7 +850,7 @@ ${dd}      17:12
   assert.equal(fv[0], 'Summe');
   assert.ok(fv[1].includes('800,00') && fv[2].includes('476,69') && fv[3].includes('1.276,69'), 'Fix/Variabel-Summen: ' + fv);
   // Navigation oben: Kosten mit Umschalter
-  await fatih.click('.topnav [data-tab=kosten]');
+  await go(fatih, 'kosten');
   await fatih.waitForSelector('[data-kostenview=fix]:not([hidden])'); // nach dem Neuladen: Fixkosten zuerst
   assert.equal(await fatih.isVisible('[data-kostenview=einkommen]'), false);
   await fatih.click('[data-kosten=einkommen]');
@@ -877,13 +885,13 @@ ${dd}      17:12
   await shot(fatih, 'cloud-7-kosten-fix.png', true);
   // Listen-Bereiche direkt oben erreichbar
   for (const [tab, title] of [['schuld', 'Schulden & Forderungen'], ['vermoegen', 'Mein Vermögen'], ['zekat', 'Zekât'], ['geburtstag', 'Geburtstage & Geschenke']]) {
-    await fatih.click(`.topnav [data-tab=${tab}]`);
+    await go(fatih, tab);
     await fatih.waitForFunction((t) => document.querySelector('#listTitle').textContent === t, title);
     assert.equal(await fatih.isVisible('section[data-view=lists]'), true);
   }
-  assert.equal(await fatih.$('.topnav [data-tab=forderung]'), null, 'Schulden und Forderungen sind ein Reiter');
+  assert.equal(await fatih.$('.topnav'), null, 'keine Reiter mehr – Startseite mit Kacheln');
   // ein Reiter, zwei Abschnitte mit eigenem ＋
-  await fatih.click('.topnav [data-tab=schuld]');
+  await go(fatih, 'schuld');
   await fatih.waitForSelector('#listBody [data-new-debt=forderung]');
   const sections = await fatih.$$eval('#listBody .section-title', (els) => els.map((e) => e.textContent));
   assert.deepEqual(sections, ['📉 Ich schulde', '📈 Bekomme ich zurück']);
@@ -896,7 +904,7 @@ ${dd}      17:12
   await fatih.click('#dlgCancel');
   // Geschenk mit Teilzahlung: kostet 1.500 €, 200 € angezahlt (per ＋ Zahlung)
   const { id: schwesterId } = await api(fatih, 'POST', '/api/birthdays', { name: 'Schwester', day: 28, month: 12 });
-  await fatih.click('.topnav [data-tab=geburtstag]');
+  await go(fatih, 'geburtstag');
   await fatih.waitForSelector(`#listBody li[data-id="${schwesterId}"] [data-gift-pay]`);
   await fatih.click(`#listBody li[data-id="${schwesterId}"] [data-gift-pay]`);
   await fatih.waitForSelector('#dlg[open] [name=price]');
@@ -921,7 +929,7 @@ ${dd}      17:12
   const giftEntries = (await api(fatih, 'GET', `/api/entries?month=${curYm}`)).filter((e) => /Geschenk für Schwester/.test(e.note));
   for (const e of giftEntries) await api(fatih, 'DELETE', `/api/entries/${e.id}`);
   // „＋“ unten rechts: Schnell eintragen
-  await fatih.click('.topnav [data-tab=kosten]');
+  await go(fatih, 'kosten');
   await fatih.click('[data-kosten=variabel]');
   await fatih.click('#fab');
   await fatih.waitForSelector('#quickDlg[open]');
@@ -1014,7 +1022,7 @@ Geg. EC-Karte         7,67
   const autoDebt = (await api(fatih, 'GET', '/api/debts')).find((x) => x.person === 'Autohaus');
   assert.ok(autoDebt.auto_pay && autoDebt.monthly_rate === 100 && autoDebt.autoMonths === 1 && autoDebt.remaining === 1100, JSON.stringify(autoDebt));
   assert.equal(autoDebt.autoEnd, ymOff(11));
-  await fatih.click('.topnav [data-tab=schuld]');
+  await go(fatih, 'schuld');
   await fatih.waitForFunction(() => document.querySelector('#listBody').textContent.includes('jeden Monat automatisch'));
   // Fixkosten mit „Läuft bis“
   await fatih.click('#fab');
@@ -1042,7 +1050,7 @@ Geg. EC-Karte         7,67
   await fatih.click('#dlgForm button[type=submit]');
   await fatih.waitForSelector('#dlg', { state: 'hidden' });
   assert.equal((await api(fatih, 'GET', '/api/debts')).find((x) => x.person === 'Ahmet').remaining, ahmet.remaining - 100);
-  await fatih.click('.topnav [data-tab=kosten]');
+  await go(fatih, 'kosten');
   // „−“ auch bei Fixkosten, Einkommen, Schulden, Vermögen, Geburtstagen
   await fatih.click('[data-kosten=fix]');
   await fatih.waitForSelector('#fixedList .del-btn');
@@ -1051,13 +1059,13 @@ Geg. EC-Karte         7,67
   await fatih.waitForSelector('#incomeList .del-btn');
   assert.equal((await fatih.$$('#incomeList .del-btn')).length, 1);
   for (const tab of ['schuld', 'vermoegen', 'geburtstag']) {
-    await fatih.click(`.topnav [data-tab=${tab}]`);
+    await go(fatih, tab);
     await fatih.waitForSelector('#listBody .del-btn');
   }
-  await fatih.click('.topnav [data-tab=schuld]');
+  await go(fatih, 'schuld');
   await fatih.waitForSelector('#listBody .del-btn');
   await shot(fatih, 'cloud-10-schulden-minus.png');
-  await fatih.click('.topnav [data-tab=stats]');
+  await go(fatih, 'stats');
   await fatih.waitForTimeout(500);
   await shot(fatih, 'cloud-3-auswertung.png');
   await frau.evaluate(() => { state.month = '2026-11'; switchTab('household'); });

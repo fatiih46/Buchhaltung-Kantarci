@@ -6,7 +6,7 @@
   <title>Haushaltsbuch</title>
   <meta name="theme-color" content="#1f6f5c">
   <!-- muss mit public/version.json übereinstimmen (wird getestet) -->
-  <meta name="app-version" content="2026.11.29">
+  <meta name="app-version" content="2026.11.29.2">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
@@ -68,16 +68,10 @@
       </div>
     </header>
 
-    <!-- Alle Bereiche nebeneinander (am Handy wischbar) -->
-    <nav class="topnav" aria-label="Bereiche">
-      <button type="button" data-tab="overview" class="active">Übersicht</button>
-      <button type="button" data-tab="kosten">Kosten</button>
-      <button type="button" data-tab="stats">Auswertung</button>
-      <button type="button" data-tab="schuld">Schulden &amp; Forderungen</button>
-      <button type="button" data-tab="vermoegen">Vermögen &amp; Gold</button>
-      <button type="button" data-tab="zekat">Zekât</button>
-      <button type="button" data-tab="geburtstag">Geburtstage</button>
-      <button type="button" data-tab="household">Haushalt</button>
+    <!-- In einem Bereich: groß „← Start“ zurück zur Startseite mit den Kacheln -->
+    <nav class="backbar" id="backbar" aria-label="Zurück" hidden>
+      <button type="button" class="back-btn" data-tab="overview">← Start</button>
+      <span class="backbar-title" id="sectionTitle"></span>
     </nav>
     <div id="viewBanner" class="view-banner" hidden>
       <span id="viewText"><span id="viewLead">👀 Einträge von </span><strong id="viewName"></strong> – <span id="viewMode">nur ansehen</span></span>
@@ -94,6 +88,10 @@
           <div class="muted small" id="plannedHint"></div>
         </div>
 
+        <!-- Startseite: alles auf einen Blick, antippen öffnet den Bereich -->
+        <div class="tiles" id="tiles"></div>
+
+        <h2 class="detail-head">📋 Mein Monat im Detail</h2>
         <div class="card">
           <h2>Rechnung für den Monat</h2>
           <dl class="calc" id="calc"></dl>
@@ -103,15 +101,6 @@
         <div class="quick">
           <button type="button" class="btn danger-soft" data-quick="mehr">＋ Ausgabe</button>
           <button type="button" class="btn ok-soft" data-quick="weniger">＋ Einnahme / Erstattung</button>
-        </div>
-
-        <div class="card" id="listsTeaser" hidden>
-          <div class="card-head">
-            <h2>Auf einen Blick</h2>
-            <button type="button" class="btn small" data-goto-lists>Öffnen</button>
-          </div>
-          <dl class="calc" id="teaserCalc"></dl>
-          <ul class="list compact" id="teaserBirthdays"></ul>
         </div>
 
         <div class="card">

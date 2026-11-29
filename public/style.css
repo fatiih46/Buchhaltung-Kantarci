@@ -498,3 +498,41 @@ li.shared { border-left: 3px solid #4a9be0; }
 .list-section { background: none !important; border-left: 0 !important; padding-top: 1rem !important; }
 .section-title { font-weight: 700; font-size: 1.02rem; }
 .progress.in i { background: var(--pos, #2f8f6f); }
+/* ---------- Startseite mit Kacheln (statt Reitern) ---------- */
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; margin: .25rem 0 1.25rem; }
+@media (min-width: 760px) { .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* runde „Sprechblase“: eine Ecke spitzer */
+.tile { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: .1rem; min-height: 124px;
+  padding: .85rem .9rem .8rem; border: 0; border-radius: 22px 22px 22px 6px; background: var(--tile-bg); color: var(--text);
+  font: inherit; text-align: left; cursor: pointer; box-shadow: var(--shadow); transition: transform .1s; }
+.tile:active { transform: scale(.97); }
+.tile-icon { font-size: 1.7rem; line-height: 1; margin-bottom: .35rem; }
+.tile-title { font-size: .82rem; font-weight: 600; color: var(--tile-fg); line-height: 1.25; }
+.tile-value { font-size: 1.12rem; font-weight: 750; margin-top: auto; font-variant-numeric: tabular-nums; line-height: 1.25; }
+.tile-sub { font-size: .76rem; color: var(--muted); line-height: 1.3; }
+.tone-green { --tile-bg: #e3f3ea; --tile-fg: #1d6b47; }
+.tone-teal { --tile-bg: #e0f2f1; --tile-fg: #13665e; }
+.tone-red { --tile-bg: #fbe9e7; --tile-fg: #a1372b; }
+.tone-pink { --tile-bg: #fce8f1; --tile-fg: #a02d68; }
+.tone-gold { --tile-bg: #fdf3d7; --tile-fg: #8a6300; }
+.tone-purple { --tile-bg: #eee8fb; --tile-fg: #5b3fa6; }
+.tone-blue { --tile-bg: #e4effc; --tile-fg: #245ea6; }
+.tone-orange { --tile-bg: #fdeedd; --tile-fg: #a35614; }
+@media (prefers-color-scheme: dark) {
+  .tone-green { --tile-bg: #17302a; --tile-fg: #7fd6a7; }
+  .tone-teal { --tile-bg: #142f2d; --tile-fg: #73d0c6; }
+  .tone-red { --tile-bg: #3a1f1d; --tile-fg: #f2a196; }
+  .tone-pink { --tile-bg: #3a1c2b; --tile-fg: #f0a0c8; }
+  .tone-gold { --tile-bg: #352b12; --tile-fg: #f0cd6e; }
+  .tone-purple { --tile-bg: #271f3d; --tile-fg: #bba7f2; }
+  .tone-blue { --tile-bg: #18273d; --tile-fg: #97bff0; }
+  .tone-orange { --tile-bg: #38261a; --tile-fg: #f1b27a; }
+}
+.detail-head { font-size: 1rem; margin: 1.4rem .2rem .6rem; color: var(--muted); }
+/* „← Start“-Leiste in den Bereichen */
+.backbar { display: flex; align-items: center; gap: .6rem; padding: .5rem 1rem; background: var(--card); border-bottom: 1px solid var(--line); }
+.back-btn { font: inherit; font-weight: 700; font-size: 1rem; padding: .5rem .9rem; border-radius: 999px; border: 1px solid var(--primary);
+  background: var(--primary-soft); color: var(--primary); cursor: pointer; white-space: nowrap; }
+.back-btn:active { transform: scale(.97); }
+.backbar-title { font-weight: 700; font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gift-pay-btn { margin-top: .45rem; }

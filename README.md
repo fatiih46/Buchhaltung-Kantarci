@@ -2,6 +2,13 @@
 
 Eine kleine Web-App für zwei (oder mehr) Personen in einem Haushalt:
 
+- **Startseite mit Kacheln** – keine Reiter: oben „Für mich verfügbar“, darunter große Kacheln (Einnahmen & Kosten,
+  Gemeinsame Budgets, Schulden & Forderungen, Geburtstage & Geschenke, Vermögen, Zekât, Auswertung, Haushalt) mit der
+  wichtigsten Zahl. Antippen öffnet den Bereich, „← Start“ führt zurück. Darunter „Mein Monat im Detail“.
+- **Geschenke mit Teilzahlungen** – „kostet insgesamt“ + „＋ Zahlung“ (bezahlt / offen; jede Zahlung optional als Ausgabe
+  „Geschenke“ gebucht). Schulden und Forderungen stehen auf einer Seite.
+- **Datenbank-Updates automatisch** – GitHub-Ablauf „Datenbank aktualisieren“ führt `supabase/setup.sql` nach Updates
+  selbst aus, sobald das Geheimnis `SUPABASE_DB_URL` hinterlegt ist (docs/CLOUD.md, Schritt 9).
 - **Eigene Konten** – jede Person meldet sich mit eigener E-Mail und eigenem Passwort an.
 - **Haushalt verbinden** – die erste Person legt den Haushalt an, die zweite tritt mit dem **Einladungscode** (oder dem Einladungslink aus „Haushalt → Kopieren“) bei.
 - **Einkommen** (Gehalt, Kindergeld …) – monatlich, vierteljährlich, halbjährlich oder jährlich.
