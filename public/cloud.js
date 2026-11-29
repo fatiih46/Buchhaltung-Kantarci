@@ -521,12 +521,12 @@
     fixed: { table: 'fixed_costs', noun: 'die Fixkosten' },
     entries: { table: 'entries', noun: 'den Eintrag', att: 'entry' },
     debts: { table: 'debts', noun: 'die Schuld/Forderung', att: 'debt', children: [{ table: 'debt_payments', fk: 'debt_id', att: 'debt_payment' }] },
-    birthdays: { table: 'birthdays', noun: 'den Geburtstag', children: [{ table: 'gifts', fk: 'birthday_id' }] },
+    birthdays: { table: 'birthdays', noun: 'den Geburtstag', children: [{ table: 'gifts', fk: 'birthday_id' }, { table: 'gift_payments', fk: 'birthday_id' }] },
     'zakat/years': { table: 'zakat_years', noun: 'das Zekât-Jahr', children: [{ table: 'zakat_payments', fk: 'year_id', att: 'zakat_payment' }] },
     assets: { table: 'assets', noun: 'den Vermögensposten', att: 'asset', children: [{ table: 'asset_moves', fk: 'asset_id' }] },
   };
   const ROOT_TABLES = Object.values(TYPES).map((t) => t.table);
-  const CHILD_TABLES = ['debt_payments', 'gifts', 'zakat_payments', 'asset_moves'];
+  const CHILD_TABLES = ['debt_payments', 'gifts', 'gift_payments', 'zakat_payments', 'asset_moves'];
   const FK_COLS = ['debt_id', 'entry_id', 'birthday_id', 'year_id', 'asset_id', 'owner_id'];
   // Listen, in denen auch die gemeinsamen Einträge der anderen erscheinen (Schlüssel = Feld mit der Liste)
   const LISTS = { '/api/incomes': null, '/api/fixed': null, '/api/entries': null, '/api/debts': null, '/api/birthdays': null, '/api/zakat': 'years', '/api/assets': 'assets' };
@@ -646,6 +646,7 @@
     if (seg[0] === 'payments') return ATT_ROOT.debt_payment(d, seg[1]);
     if (seg[0] === 'zakat' && seg[1] === 'payments') return ATT_ROOT.zakat_payment(d, seg[2]);
     if (seg[0] === 'asset-moves') return rootRow(d, 'assets', d.prepare('SELECT asset_id AS p FROM asset_moves WHERE id = ?').get(Number(seg[1]))?.p);
+    if (seg[0] === 'gift-payments') return rootRow(d, 'birthdays', d.prepare('SELECT birthday_id AS p FROM gift_payments WHERE id = ?').get(Number(seg[1]))?.p);
     if (seg[0] === 'files') {
       const a = d.prepare('SELECT owner_type, owner_id FROM attachments WHERE id = ?').get(Number(seg[1]));
       return a && ATT_ROOT[a.owner_type] ? ATT_ROOT[a.owner_type](d, a.owner_id) : null;
@@ -677,6 +678,7 @@
     const last = seg[seg.length - 1];
     const amount = input && input.amount != null && input.amount !== '' ? Number(String(input.amount).replace(/\./g, '').replace(',', '.')) : null;
     if (method === 'POST' && last === 'payments' && seg[0] === 'debts') return `${input.type === 'erhoehung' ? '+' : '−'}${eur(amount)} eingetragen`;
+    if (method === 'POST' && last === 'payments' && seg[0] === 'birthdays') return `${eur(amount)} für das Geschenk bezahlt`;
     if (method === 'POST' && last === 'payments') return `${eur(amount)} gegeben (${input.kind || 'zekat'})`;
     if (method === 'POST' && last === 'moves') return `${amount > 0 ? '+' : ''}${String(input.amount)} eingetragen`;
     if (last === 'gift') return `das Geschenk geändert${input.idea ? ` („${String(input.idea).slice(0, 40)}“)` : ''}${input.status ? `, Status: ${input.status}` : ''}`;
@@ -689,6 +691,7 @@
     if (seg[0] === 'payments') return d.prepare('SELECT * FROM debt_payments WHERE id = ?').get(Number(seg[1]));
     if (seg[0] === 'zakat' && seg[1] === 'payments') return d.prepare('SELECT * FROM zakat_payments WHERE id = ?').get(Number(seg[2]));
     if (seg[0] === 'asset-moves') return d.prepare('SELECT * FROM asset_moves WHERE id = ?').get(Number(seg[1]));
+    if (seg[0] === 'gift-payments') return d.prepare('SELECT * FROM gift_payments WHERE id = ?').get(Number(seg[1]));
     return null;
   }
 

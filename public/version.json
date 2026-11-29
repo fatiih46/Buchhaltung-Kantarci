@@ -1,8 +1,8 @@
 {
-  "version": "2026.11.29",
+  "version": "2026.11.29.2",
   "notes": [
-    "👥 „Gemeinsam“ bei jeder Sache: in jedem Formular einschalten – dann sehen und ändern es alle im Haushalt, und Änderungen kommen bei allen an.",
-    "✍️ Jede Änderung an Gemeinsamem braucht eine Begründung und steht mit Name, Uhrzeit und „vorher → nachher“ im Verlauf (ⓘ am Eintrag).",
-    "🔔 Glocke oben: zeigt, wer wann was gemacht hat – auch als Zahl am App-Symbol."
+    "🟩 Neue Startseite: statt Reitern große Kacheln mit dem Wichtigsten auf einen Blick – antippen öffnet den Bereich, „← Start“ führt zurück.",
+    "📉📈 Schulden und Forderungen stehen zusammen auf einer Seite.",
+    "🎁 Geschenke mit Teilzahlungen: z. B. kostet 1.500 €, 200 € angezahlt – weitere Zahlungen mit „＋ Zahlung“."
   ]
 }

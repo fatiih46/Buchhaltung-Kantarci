@@ -118,6 +118,24 @@ entsperrbar) oder **🗑️ endgültig löschen** (Konto und Daten weg; zur Sich
 Dich selbst kannst du weder sperren noch löschen. Belegfotos einer gelöschten Person liegen danach noch im
 Supabase-Speicher (Storage → `belege` → Ordner mit ihrer Konto-ID) und lassen sich dort bei Bedarf löschen.
 
+## Schritt 9 (einmalig, empfohlen): Datenbank-Updates automatisch
+
+Ohne diesen Schritt musst du nach manchen Updates `supabase/setup.sql` von Hand im SQL Editor ausführen.
+Mit diesem Schritt erledigt das GitHub automatisch, sobald ein Update zusammengeführt wird.
+
+1. **Datenbank-Passwort bereithalten.** Das hast du beim Anlegen des Supabase-Projekts gewählt.
+   Vergessen? Supabase → ⚙ **Project Settings** → **Database** → **Reset database password** → neues Passwort
+   ausdenken und notieren (die App merkt davon nichts, sie nutzt es nicht).
+2. **Verbindungsadresse kopieren:** Supabase → oben **Connect** → **Connection String** → Art **„Session pooler“**
+   (wichtig, nicht „Direct connection“) → die Zeile, die mit `postgresql://postgres.` beginnt, kopieren.
+   Darin `[YOUR-PASSWORD]` (mit den eckigen Klammern) durch dein Datenbank-Passwort ersetzen.
+3. **In GitHub hinterlegen:** dein Repository → **Settings** → **Secrets and variables** → **Actions** →
+   **New repository secret** → Name: `SUPABASE_DB_URL`, Secret: die Adresse aus Schritt 2 → **Add secret**.
+4. **Einmal ausprobieren:** Repository → **Actions** → links **„Datenbank aktualisieren“** → **Run workflow** →
+   grüner Haken = fertig. Ab jetzt läuft das bei jedem Update von selbst.
+
+Das Geheimnis ist nur für GitHub sichtbar (auch du kannst es danach nicht mehr lesen, nur ersetzen).
+
 ## Gut zu wissen
 
 | Thema | |
