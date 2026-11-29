@@ -469,6 +469,7 @@ async function renderOverview() {
   $('#dueNote').hidden = !s.dueThisMonth.length;
   $('#dueNote').innerHTML = s.dueThisMonth.length ? `📅 Diesen Monat fällig: ${s.dueThisMonth
     .map((d) => `<strong>${esc(d.name)}</strong> ${fmt(d.amount)}`).join(', ')} – ist bei den Fixkosten schon abgezogen.` : '';
+  renderGlance(s);
   renderTiles(s);
   renderFixVar(s);
   const max = Math.max(1, ...s.categories.map((c) => c.fixed + Math.max(c.budget, c.spent)));
@@ -495,6 +496,90 @@ async function renderOverview() {
       <div class="sub">${parts.join(' · ')}</div>
     </div>`;
   }).join('');
+}
+// ---------- Startseite oben: Einkommen / Fix / Variabel, was noch ansteht, was schon bezahlt ist ----------
+function renderGlance(s) {
+  const fix = s.fixedTotal, vari = s.spent, inc = s.income + s.refunds;
+  $('#glanceStats').innerHTML = `
+    <button type="button" class="glance-stat" data-tile="kosten"><small>💼 Einkommen</small><strong class="num">${fmt(inc)}</strong></button>
+    <button type="button" class="glance-stat" data-tile="kosten"><small>🔁 Fixkosten</small><strong class="num">${fmt(fix)}</strong></button>
+    <button type="button" class="glance-stat" data-tile="kosten"><small>🛒 Variabel</small><strong class="num">${fmt(vari)}</strong></button>`;
+  // Balken: wie teilt sich das Geld auf (Fix · Variabel · übrig)
+  const rest = Math.max(0, s.available);
+  const base = Math.max(1, fix + vari + rest);
+  const pct = (v) => `${Math.max(0, (v / base) * 100).toFixed(1)}%`;
+  $('#splitBar').innerHTML = `<i class="fix" style="width:${pct(fix)}"></i><i class="var" style="width:${pct(vari)}"></i><i class="rest" style="width:${pct(rest)}"></i>`;
+  $('#splitLegend').innerHTML = `<span><b class="dot fix"></b>Fix</span><span><b class="dot var"></b>Variabel</span><span><b class="dot rest"></b>${s.available < 0 ? `<span class="neg">${fmt(s.available)} drüber</span>` : 'übrig'}</span>`;
+  $('#paidMonth').textContent = monthLabel(state.month);
+
+  Promise.all([
+    api('GET', `/api/fixed?month=${state.month}`).catch(() => []),
+    api('GET', '/api/debts').catch(() => []),
+    api('GET', '/api/birthdays').catch(() => []),
+    api('GET', '/api/zakat').catch(() => ({ years: [] })),
+  ]).then(([fixed, debts, birthdays, zakat]) => {
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const h = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 62);
+    const horizon = `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}-${String(h.getDate()).padStart(2, '0')}`;
+    const curYm = today.slice(0, 7);
+    const pending = [];
+    // Fixkosten, die nur alle paar Monate fällig sind (Versicherung, Kfz-Steuer …)
+    for (const f of fixed) {
+      if (f.foreign || f.ended || !f.nextDue || f.nextDue > horizon) continue;
+      pending.push({ icon: '📅', text: f.name, amount: f.amount * (f.share / 100), when: f.nextDue, tile: 'kosten' });
+    }
+    // Raten, die diesen Monat noch nicht eingetragen sind; fällige Schulden
+    for (const d of debts) {
+      if (d.foreign || d.done) continue;
+      const isDebt = d.direction === 'schuld';
+      if (d.monthly_rate > 0 && !d.auto_pay) {
+        const done = d.payments.some((p) => p.type !== 'erhoehung' && String(p.date).startsWith(curYm));
+        if (!done) pending.push({ icon: isDebt ? '💳' : '📥', text: isDebt ? `Rate ${d.person}` : `${d.person} zahlt zurück`, amount: Math.min(d.monthly_rate, d.remaining), when: `${curYm}-31`, label: 'diesen Monat', incoming: !isDebt, tile: 'schuld' });
+      } else if (d.due_date && d.due_date <= horizon && d.remaining > 0) {
+        pending.push({ icon: isDebt ? '⏰' : '📥', text: isDebt ? `${d.person} zurückzahlen` : `${d.person} schuldet dir`, amount: d.remaining, when: d.due_date, incoming: !isDebt, tile: 'schuld' });
+      }
+    }
+    // Geschenke, die noch (ganz oder teilweise) bezahlt werden müssen
+    for (const b of birthdays) {
+      const g = b.gift;
+      if (b.foreign || !g || b.daysUntil > 62 || !(g.open > 0)) continue;
+      if (!g.paid && (g.status === 'gekauft' || g.status === 'verschenkt')) continue; // schon als Ganzes bezahlt
+      pending.push({ icon: '🎁', text: `Geschenk ${b.name}${g.idea ? ` (${g.idea})` : ''}`, amount: g.open, when: b.nextDate, tile: 'geburtstag' });
+    }
+    if (s.zakatOpen > 0) pending.push({ icon: '🕌', text: 'Zekât noch zu geben', amount: s.zakatOpen, when: '9999', label: 'offen', tile: 'zekat' });
+    pending.sort((a, b) => a.when.localeCompare(b.when));
+    const out = pending.filter((p) => !p.incoming).reduce((t, p) => t + p.amount, 0);
+    const shown = pending.slice(0, 6);
+    $('#pendingList').innerHTML = shown.length ? shown.map((p) => `
+      <li data-tile="${p.tile}"><span class="gl-icon">${p.icon}</span>
+        <span class="gl-text">${esc(p.text)}<small>${p.label || (p.when === today ? 'heute' : fmtDate(p.when))}</small></span>
+        <strong class="num ${p.incoming ? 'pos' : ''}">${p.incoming ? '+' : ''}${fmt(p.amount)}</strong></li>`).join('')
+      + (pending.length > shown.length ? `<li class="muted small">+ ${pending.length - shown.length} weitere</li>` : '')
+      + (out ? `<li class="gl-total"><span>Zusammen</span><strong class="num neg">${fmt(out)}</strong></li>` : '')
+      : '<li class="muted small">Nichts Besonderes – alles erledigt 🎉</li>';
+
+    // schon bezahlt im gewählten Monat
+    const inMonth = (p) => String(p.date).startsWith(state.month);
+    const debtPaid = debts.filter((d) => !d.foreign && d.direction === 'schuld')
+      .reduce((t, d) => t + d.payments.filter((p) => p.type !== 'erhoehung' && inMonth(p)).reduce((x, p) => x + p.amount, 0), 0);
+    const giftPaid = birthdays.filter((b) => !b.foreign)
+      .reduce((t, b) => t + (b.gifts || []).reduce((x, g) => x + (g.payments || []).filter(inMonth).reduce((y, p) => y + p.amount, 0), 0), 0);
+    const zakatPaid = (zakat.years || []).filter((y) => !y.foreign)
+      .reduce((t, y) => t + y.payments.filter(inMonth).reduce((x, p) => x + p.amount, 0), 0);
+    const paid = [
+      { icon: '🔁', text: 'Fixkosten', sub: 'jeden Monat automatisch', amount: fix, tile: 'kosten' },
+      { icon: '🛒', text: 'Variable Ausgaben', sub: 'Einkaufen, Tanken & Co.', amount: vari, tile: 'kosten' },
+      { icon: '💳', text: 'Schulden zurückgezahlt', amount: debtPaid, tile: 'schuld' },
+      { icon: '🎁', text: 'Geschenke angezahlt', amount: giftPaid, tile: 'geburtstag' },
+      { icon: '🕌', text: 'Zekât gegeben', amount: zakatPaid, tile: 'zekat' },
+    ].filter((p) => p.amount > 0);
+    $('#paidList').innerHTML = paid.length ? paid.map((p) => `
+      <li data-tile="${p.tile}"><span class="gl-icon">${p.icon}</span>
+        <span class="gl-text">${p.text}${p.sub ? `<small>${p.sub}</small>` : ''}</span>
+        <strong class="num">${fmt(p.amount)}</strong></li>`).join('')
+      : '<li class="muted small">Noch nichts eingetragen.</li>';
+  });
 }
 // ---------- Startseite: Kacheln („Sprechblasen“) – alles auf einen Blick, antippen öffnet den Bereich ----------
 const TILES = [

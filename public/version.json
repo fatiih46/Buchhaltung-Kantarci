@@ -1,8 +1,7 @@
 {
-  "version": "2026.11.29.2",
+  "version": "2026.11.29.3",
   "notes": [
-    "🟩 Neue Startseite: statt Reitern große Kacheln mit dem Wichtigsten auf einen Blick – antippen öffnet den Bereich, „← Start“ führt zurück.",
-    "📉📈 Schulden und Forderungen stehen zusammen auf einer Seite.",
-    "🎁 Geschenke mit Teilzahlungen: z. B. kostet 1.500 €, 200 € angezahlt – weitere Zahlungen mit „＋ Zahlung“."
+    "📅 Startseite oben: Einkommen, Fixkosten und variable Kosten auf einen Blick – mit Balken, wie sich dein Geld aufteilt.",
+    "⏳ „Steht noch an“ (fällige Fixkosten, offene Raten, Geschenke, Zekât) und ✅ „Schon bezahlt“ in diesem Monat – antippen öffnet den Bereich."
   ]
 }

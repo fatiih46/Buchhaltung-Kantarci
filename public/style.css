@@ -536,3 +536,27 @@ li.shared { border-left: 3px solid #4a9be0; }
 .back-btn:active { transform: scale(.97); }
 .backbar-title { font-weight: 700; font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gift-pay-btn { margin-top: .45rem; }
+/* ---------- Startseite oben: Monat auf einen Blick ---------- */
+.glance-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin-top: .9rem; }
+.glance-stat { display: flex; flex-direction: column; align-items: center; gap: .1rem; padding: .55rem .3rem; border: 0; border-radius: 12px;
+  background: var(--bg); color: var(--text); font: inherit; cursor: pointer; }
+.glance-stat small { font-size: .74rem; color: var(--muted); white-space: nowrap; }
+.glance-stat strong { font-size: .98rem; }
+.split-bar { display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: var(--line); margin-top: .8rem; }
+.split-bar i { display: block; height: 100%; }
+.split-bar .fix, .dot.fix { background: var(--bar); }
+.split-bar .var, .dot.var { background: var(--bar-extra); }
+.split-bar .rest, .dot.rest { background: #9fd8c2; }
+.split-legend { display: flex; justify-content: center; gap: 1rem; margin-top: .4rem; font-size: .78rem; color: var(--muted); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: .3rem; vertical-align: 0; }
+.glance { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+@media (min-width: 640px) { .glance { grid-template-columns: 1fr 1fr; } }
+.glance h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.glance-list { list-style: none; margin: 0; padding: 0; }
+.glance-list li { display: flex; align-items: center; gap: .55rem; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+.glance-list li[data-tile] { cursor: pointer; }
+.glance-list li:last-child { border-bottom: 0; }
+.gl-icon { font-size: 1.15rem; width: 1.5rem; text-align: center; }
+.gl-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.gl-text small { color: var(--muted); font-size: .76rem; }
+.gl-total { font-weight: 600; justify-content: space-between; }

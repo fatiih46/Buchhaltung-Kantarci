@@ -2,7 +2,9 @@
 
 Eine kleine Web-App für zwei (oder mehr) Personen in einem Haushalt:
 
-- **Startseite mit Kacheln** – keine Reiter: oben „Für mich verfügbar“, darunter große Kacheln (Einnahmen & Kosten,
+- **Startseite mit Kacheln** – keine Reiter: oben „Für mich verfügbar“ mit Einkommen / Fixkosten / Variabel und
+  Aufteilungs-Balken, dann „⏳ Steht noch an“ (fällige Fixkosten, offene Raten, Geschenke, Zekât) und „✅ Schon bezahlt“,
+  darunter große Kacheln (Einnahmen & Kosten,
   Gemeinsame Budgets, Schulden & Forderungen, Geburtstage & Geschenke, Vermögen, Zekât, Auswertung, Haushalt) mit der
   wichtigsten Zahl. Antippen öffnet den Bereich, „← Start“ führt zurück. Darunter „Mein Monat im Detail“.
 - **Geschenke mit Teilzahlungen** – „kostet insgesamt“ + „＋ Zahlung“ (bezahlt / offen; jede Zahlung optional als Ausgabe
