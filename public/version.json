@@ -1,7 +1,6 @@
 {
-  "version": "2026.11.29.3",
+  "version": "2026.11.29.4",
   "notes": [
-    "📅 Startseite oben: Einkommen, Fixkosten und variable Kosten auf einen Blick – mit Balken, wie sich dein Geld aufteilt.",
-    "⏳ „Steht noch an“ (fällige Fixkosten, offene Raten, Geschenke, Zekât) und ✅ „Schon bezahlt“ in diesem Monat – antippen öffnet den Bereich."
+    "📉 Schulden übersichtlicher: oben nur noch, was du noch zahlen musst bzw. zurückbekommst; ganz bezahlte Schulden sind ausgeblendet (unten „erledigte anzeigen“)."
   ]
 }
