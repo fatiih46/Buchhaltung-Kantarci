@@ -105,7 +105,8 @@
     if (raw) raw.close();
     raw = db = core = null; auth = member = null; version = 0; savedB64 = null;
     if (hh && hh.raw) hh.raw.close();
-    hh = null;
+    if (merged) merged.raw.close();
+    hh = null; merged = null; hhCheckedAt = 0;
     clearTimeout(summaryTimer);
   }
 
@@ -184,6 +185,7 @@
     await requireAuth();
     await ensureMember();
     if (!raw) await loadData();
+    if (!hh) await syncHH();
   }
 
   // Änderung ausführen und speichern. Hat ein anderes Gerät inzwischen gespeichert, wird dessen Stand
@@ -239,7 +241,8 @@
   }
   async function publishSummaries() {
     if (!core || !auth || !member) return;
-    await sb.from('summaries').upsert({ user_id: auth.uid, months: summaryMonths(core, db), updated_at: new Date().toISOString() });
+    const m = mergedCtx();
+    await sb.from('summaries').upsert({ user_id: auth.uid, months: summaryMonths(m.core, m.db), updated_at: new Date().toISOString() });
   }
 
   // ---------- Routen, die nicht in core.js stecken ----------
@@ -335,7 +338,7 @@
     const empty = Object.fromEntries(SUMMARY_FIELDS.map((k) => [k, 0]));
     const list = members.data.map((m) => {
       const isMe = m.user_id === auth.uid;
-      const s = isMe ? core.summaryFor(ME.id, month)
+      const s = isMe ? mergedCtx().core.summaryFor(ME.id, month)
         : (sums.data.find((x) => x.user_id === m.user_id)?.months?.[month] || empty);
       return { id: m.user_id, name: m.name, isMe, ...Object.fromEntries(SUMMARY_FIELDS.map((k) => [k, s[k] || 0])) };
     });
@@ -479,12 +482,6 @@
     }
     hh = v;
   }
-  // vor dem Anzeigen: hat jemand anderes inzwischen etwas Gemeinsames geändert?
-  async function freshHH() {
-    if (!hh) return loadHH();
-    const { data } = await sb.from('household_data').select('version').eq('household_id', member.household_id).maybeSingle();
-    if (data && data.version !== hh.version) await loadHH();
-  }
   const hhTarget = () => ({
     table: 'household_data', col: 'household_id', id: member.household_id, reload: loadHH,
     denied: () => { throw new HttpError(403, 'Gemeinsame Einträge konnten nicht gespeichert werden. Bitte supabase/setup.sql erneut ausführen.'); },
@@ -513,129 +510,296 @@
   };
   Cloud.markActivitySeen = async () => { await sb.rpc('mark_activity_seen'); };
 
-  // ---------- Schuld/Forderung zwischen „nur ich“ und „gemeinsam“ verschieben ----------
-  function readDebt(d0, id) {
-    const debt = d0.prepare('SELECT * FROM debts WHERE id = ?').get(id);
-    if (!debt) throw new HttpError(404, 'Nicht gefunden.');
-    const payments = d0.prepare('SELECT * FROM debt_payments WHERE debt_id = ? ORDER BY id').all(id);
-    const atts = d0.prepare(`SELECT * FROM attachments WHERE (owner_type = 'debt' AND owner_id = ?)
-      OR (owner_type = 'debt_payment' AND owner_id IN (SELECT id FROM debt_payments WHERE debt_id = ?)) ORDER BY id`).all(id, id);
-    return { debt, payments, atts };
+  // ---------- 👥 Gemeinsame Einträge – für alle Bereiche ----------
+  // Gemeinsame Einträge liegen in der Haushalts-Datenbank; jede Person ist dort ein eigener Nutzer (users.email = Konto-ID),
+  // damit jeder Eintrag weiter bei einer Person zählt („zählt bei Fatih“). Nach außen bekommen gemeinsame Einträge
+  // Nummern ab 1.000.000 – daran erkennt jede Route, dass sie in die Haushalts-Datenbank gehört.
+  const OFF = 1000000;
+  Cloud.SHARED_OFFSET = OFF;
+  const TYPES = {
+    incomes: { table: 'incomes', noun: 'das Einkommen' },
+    fixed: { table: 'fixed_costs', noun: 'die Fixkosten' },
+    entries: { table: 'entries', noun: 'den Eintrag', att: 'entry' },
+    debts: { table: 'debts', noun: 'die Schuld/Forderung', att: 'debt', children: [{ table: 'debt_payments', fk: 'debt_id', att: 'debt_payment' }] },
+    birthdays: { table: 'birthdays', noun: 'den Geburtstag', children: [{ table: 'gifts', fk: 'birthday_id' }] },
+    'zakat/years': { table: 'zakat_years', noun: 'das Zekât-Jahr', children: [{ table: 'zakat_payments', fk: 'year_id', att: 'zakat_payment' }] },
+    assets: { table: 'assets', noun: 'den Vermögensposten', att: 'asset', children: [{ table: 'asset_moves', fk: 'asset_id' }] },
+  };
+  const ROOT_TABLES = Object.values(TYPES).map((t) => t.table);
+  const CHILD_TABLES = ['debt_payments', 'gifts', 'zakat_payments', 'asset_moves'];
+  const FK_COLS = ['debt_id', 'entry_id', 'birthday_id', 'year_id', 'asset_id', 'owner_id'];
+  // Listen, in denen auch die gemeinsamen Einträge der anderen erscheinen (Schlüssel = Feld mit der Liste)
+  const LISTS = { '/api/incomes': null, '/api/fixed': null, '/api/entries': null, '/api/debts': null, '/api/birthdays': null, '/api/zakat': 'years', '/api/assets': 'assets' };
+  const needReason = () => Object.assign(new HttpError(428, 'Bitte eine Begründung angeben – bei gemeinsamen Einträgen ist das Pflicht.'), { needReason: true });
+
+  let hhCheckedAt = 0;
+  // Haushalts-Datenbank aktuell halten; force: Fehler weitergeben (beim Ändern), sonst still ohne gemeinsame Einträge
+  async function syncHH(force = false) {
+    if (!member) return;
+    try {
+      if (!hh) {
+        if (!force && Date.now() - hhCheckedAt < 30000) return;
+        hhCheckedAt = Date.now();
+        await loadHH();
+        return;
+      }
+      if (!force && Date.now() - hhCheckedAt < 4000) return;
+      hhCheckedAt = Date.now();
+      const { data, error } = await sb.from('household_data').select('version').eq('household_id', member.household_id).maybeSingle();
+      if (error) throw offline(error);
+      if (data && data.version !== hh.version) await loadHH();
+    } catch (err) { if (force) throw err; }
   }
+  Cloud.refreshShared = async () => { await init(); await ensureData(); await syncHH(true); };
+  function localUser(d, uid, name) {
+    const r = d.prepare('SELECT id FROM users WHERE email = ?').get(uid);
+    if (r) return r.id;
+    return Number(d.prepare("INSERT INTO users (household_id, name, email, pw_hash) VALUES (1, ?, ?, '')").run(String(name || '').slice(0, 60), uid).lastInsertRowid);
+  }
+  const myLocal = (d) => d.prepare('SELECT id FROM users WHERE email = ?').get(auth.uid)?.id ?? null;
+  const localName = (d, id) => d.prepare('SELECT name FROM users WHERE id = ?').get(id)?.name || 'jemand';
+
   function insertRow(d1, table, row) {
     const keys = Object.keys(row);
     return Number(d1.prepare(`INSERT INTO ${table} (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`)
       .run(...keys.map((k) => row[k])).lastInsertRowid);
   }
-  function writeDebt(d1, pack, shared) {
-    const { id: _old, ...debt } = pack.debt;
-    debt.user_id = ME.id;
-    if (shared) { debt.auto_pay = 0; debt.in_budget = 0; } // gemeinsame Schulden laufen nicht über ein persönliches Monatsbudget
-    const newId = insertRow(d1, 'debts', debt);
-    const payIds = {};
-    for (const p of pack.payments) {
-      const { id: pid, ...rest } = p;
-      payIds[pid] = insertRow(d1, 'debt_payments', { ...rest, debt_id: newId, entry_id: null });
+  // eigene Daten + meine gemeinsamen Einträge (zählen bei mir) in einer Kopie – damit rechnen Monat, Auswertung und Listen
+  let merged = null;
+  function mergedCtx() {
+    if (!hh || !savedB64) return { core, db };
+    const key = `${version}|${hh.version}`;
+    if (merged && merged.key === key) return merged;
+    if (merged) merged.raw.close();
+    const r = new SQL.Database(fromB64(savedB64));
+    r.exec('PRAGMA foreign_keys = OFF');
+    const d = wrap(r);
+    const me = myLocal(hh.db);
+    if (!d.prepare('SELECT 1 FROM users WHERE id = 2').get()) d.prepare("INSERT INTO users (id, household_id, name, email, pw_hash) VALUES (2, 1, 'andere', 'andere@haushalt', '')").run();
+    for (const t of [...ROOT_TABLES, ...CHILD_TABLES, 'attachments']) {
+      for (const row of hh.db.prepare(`SELECT * FROM ${t}`).all()) {
+        const out = { ...row, id: row.id + OFF };
+        for (const c of FK_COLS) if (row[c] != null && c in row) out[c] = row[c] + OFF;
+        if ('user_id' in row) out.user_id = row.user_id === me ? ME.id : 2;
+        insertRow(d, t, out);
+      }
+    }
+    merged = { key, raw: r, db: d, core: C.createCore(d, {}) };
+    return merged;
+  }
+  // Nummern gemeinsamer Einträge nach außen um OFF verschieben
+  function shiftIds(v) {
+    if (Array.isArray(v)) return v.map(shiftIds);
+    if (!v || typeof v !== 'object') return v;
+    const out = {};
+    for (const [k, x] of Object.entries(v)) out[k] = (k === 'id' || FK_COLS.includes(k)) && typeof x === 'number' ? x + OFF : shiftIds(x);
+    return out;
+  }
+  const listOf = (path, res) => (LISTS[path] ? res[LISTS[path]] : res);
+  function markShared(path, res) {
+    if (!(path in LISTS) || !hh) return res;
+    for (const it of listOf(path, res) || []) {
+      if (it.id >= OFF) Object.assign(it, { shared: true, owner: member.name, foreign: false });
+    }
+    return res;
+  }
+  // gemeinsame Einträge, die bei den anderen zählen, ebenfalls anzeigen
+  function addForeign(path, res, query) {
+    if (!(path in LISTS) || !hh) return res;
+    const me = myLocal(hh.db);
+    const others = hh.db.prepare('SELECT id, name FROM users WHERE id <> 1 AND id IS NOT ?').all(me);
+    const list = listOf(path, res);
+    for (const o of others) {
+      const f = hh.core.match('GET', path);
+      const theirs = listOf(path, clone(f.route.handler({ user: { id: o.id }, params: f.params, query, body: {} }))) || [];
+      for (const it of shiftIds(theirs)) list.push({ ...it, shared: true, owner: o.name, foreign: true });
+    }
+    return res;
+  }
+  const hasSharedId = (path, query) => path.split('/').some((x) => /^\d+$/.test(x) && Number(x) >= OFF) || Number(query.get('id')) >= OFF;
+  const toHHPath = (path) => path.split('/').map((x) => (/^\d+$/.test(x) && Number(x) >= OFF ? String(Number(x) - OFF) : x)).join('/');
+  function toHHQuery(query) {
+    const q = new URLSearchParams(query);
+    if (Number(q.get('id')) >= OFF) q.set('id', String(Number(q.get('id')) - OFF));
+    return q;
+  }
+  // Bereich + Nummer aus einem Pfad wie /api/fixed/5 oder /api/zakat/years/3/payments
+  function typeOfPath(path) {
+    const seg = path.split('/').slice(2);
+    if (seg[0] === 'zakat' && seg[1] === 'years') return { type: 'zakat/years', id: seg[2] ? Number(seg[2]) : null };
+    return TYPES[seg[0]] ? { type: seg[0], id: seg[1] && /^\d+$/.test(seg[1]) ? Number(seg[1]) : null } : null;
+  }
+  function rootRow(d, type, id) {
+    const row = id ? d.prepare(`SELECT * FROM ${TYPES[type].table} WHERE id = ?`).get(Number(id)) : null;
+    return row ? { type, id: row.id, row, owner: row.user_id } : null;
+  }
+  const ATT_ROOT = {
+    entry: (d, id) => rootRow(d, 'entries', id), debt: (d, id) => rootRow(d, 'debts', id), asset: (d, id) => rootRow(d, 'assets', id),
+    debt_payment: (d, id) => rootRow(d, 'debts', d.prepare('SELECT debt_id AS p FROM debt_payments WHERE id = ?').get(Number(id))?.p),
+    zakat_payment: (d, id) => rootRow(d, 'zakat/years', d.prepare('SELECT year_id AS p FROM zakat_payments WHERE id = ?').get(Number(id))?.p),
+  };
+  // zu welchem Haupteintrag gehört ein Pfad (auch Zahlungen, Bewegungen, Belege)?
+  function rootOf(d, path, query) {
+    const t = typeOfPath(path);
+    if (t && t.id) return rootRow(d, t.type, t.id);
+    const seg = path.split('/').slice(2);
+    if (seg[0] === 'payments') return ATT_ROOT.debt_payment(d, seg[1]);
+    if (seg[0] === 'zakat' && seg[1] === 'payments') return ATT_ROOT.zakat_payment(d, seg[2]);
+    if (seg[0] === 'asset-moves') return rootRow(d, 'assets', d.prepare('SELECT asset_id AS p FROM asset_moves WHERE id = ?').get(Number(seg[1]))?.p);
+    if (seg[0] === 'files') {
+      const a = d.prepare('SELECT owner_type, owner_id FROM attachments WHERE id = ?').get(Number(seg[1]));
+      return a && ATT_ROOT[a.owner_type] ? ATT_ROOT[a.owner_type](d, a.owner_id) : null;
+    }
+    if (seg[0] === 'attachments' && query) return ATT_ROOT[query.get('type')]?.(d, query.get('id')) || null;
+    return null;
+  }
+  // was vorher/nachher anders ist (für den Verlauf)
+  const FIELDS = { name: 'Name', person: 'Bei wem', title: 'Wofür', amount: 'Betrag', interval: 'alle … Monate', share: 'Anteil %',
+    category: 'Kategorie', date: 'Datum', shop: 'Geschäft', note: 'Notiz', start_date: 'Seit', due_date: 'Fällig', monthly_rate: 'Rate',
+    end_month: 'Läuft bis', kind: 'Art', day: 'Tag', month: 'Monat', year: 'Jahr', label: 'Jahr', due: 'Soll', quantity: 'Menge', purity: 'Feingehalt' };
+  const MONEY = new Set(['amount', 'monthly_rate', 'due']);
+  const fmtVal = (k, v) => (v == null || v === '' ? '–' : MONEY.has(k) ? eur(v) : /date$/.test(k) || k === 'date' ? String(v).split('-').reverse().join('.') : String(v));
+  function diffText(before, after) {
+    if (!before || !after) return '';
+    return Object.keys(FIELDS).filter((k) => k in before && String(before[k] ?? '') !== String(after[k] ?? ''))
+      .map((k) => `${FIELDS[k]} ${fmtVal(k, before[k])} → ${fmtVal(k, after[k])}`).join(', ');
+  }
+  function labelOf(type, row) {
+    if (!row) return '';
+    if (type === 'debts') return `${row.person}${row.title ? ` – ${row.title}` : ''}`;
+    if (type === 'entries') return `${row.shop || row.note || row.category} (${eur(row.amount)})`;
+    if (type === 'zakat/years') return `Zekât ${row.label}`;
+    return row.name || '';
+  }
+  // Beschreibung einer Änderung an einem Teil-Eintrag (Zahlung, Bewegung, Geschenk, Beleg)
+  function childText(method, path, input, child) {
+    const seg = path.split('/').slice(2);
+    const last = seg[seg.length - 1];
+    const amount = input && input.amount != null && input.amount !== '' ? Number(String(input.amount).replace(/\./g, '').replace(',', '.')) : null;
+    if (method === 'POST' && last === 'payments' && seg[0] === 'debts') return `${input.type === 'erhoehung' ? '+' : '−'}${eur(amount)} eingetragen`;
+    if (method === 'POST' && last === 'payments') return `${eur(amount)} gegeben (${input.kind || 'zekat'})`;
+    if (method === 'POST' && last === 'moves') return `${amount > 0 ? '+' : ''}${String(input.amount)} eingetragen`;
+    if (last === 'gift') return `das Geschenk geändert${input.idea ? ` („${String(input.idea).slice(0, 40)}“)` : ''}${input.status ? `, Status: ${input.status}` : ''}`;
+    if (method === 'DELETE' && seg[0] === 'files') return 'einen Beleg gelöscht';
+    if (method === 'DELETE' && child) return `den Eintrag über ${eur(Math.abs(child.amount))}${child.date ? ` vom ${fmtVal('date', child.date)}` : ''} gelöscht`;
+    return 'etwas geändert';
+  }
+  function childRowOf(d, path) {
+    const seg = path.split('/').slice(2);
+    if (seg[0] === 'payments') return d.prepare('SELECT * FROM debt_payments WHERE id = ?').get(Number(seg[1]));
+    if (seg[0] === 'zakat' && seg[1] === 'payments') return d.prepare('SELECT * FROM zakat_payments WHERE id = ?').get(Number(seg[2]));
+    if (seg[0] === 'asset-moves') return d.prepare('SELECT * FROM asset_moves WHERE id = ?').get(Number(seg[1]));
+    return null;
+  }
+
+  // Ändern eines gemeinsamen Eintrags (immer mit Begründung, immer im Verlauf)
+  async function hhWrite(method, path, input, query, { create = false } = {}) {
+    const reason = String(input.reason || '').trim().slice(0, 200);
+    if (!reason) throw needReason();
+    await syncHH(true);
+    const body = { ...input };
+    delete body.reason;
+    // bei Zahlungen/Bewegungen steht dabei, wer sie eingetragen hat
+    if (method === 'POST' && /\/(payments|moves)$/.test(path)) body.note = `${String(body.note || '').trim()}${body.note ? ' · ' : ''}eingetragen von ${member.name}`.slice(0, 200);
+    let info = null;
+    const res = await mutateHH((v) => {
+      const me = localUser(v.db, auth.uid, member.name);
+      const f = v.core.match(method, path);
+      if (!f) throw new HttpError(404, 'Nicht gefunden.');
+      const r0 = create ? null : rootOf(v.db, path, query);
+      if (!create && !r0) throw new HttpError(404, 'Nicht gefunden.');
+      const child = childRowOf(v.db, path);
+      const out = f.route.handler({ user: { id: r0 ? r0.owner : me }, body, params: f.params, query });
+      let r1 = null;
+      if (create) {
+        const t = typeOfPath(path);
+        const id = out && out.id ? out.id : v.db.prepare(`SELECT MAX(id) AS m FROM ${TYPES[t.type].table} WHERE user_id = ?`).get(me).m;
+        r1 = rootRow(v.db, t.type, id);
+      } else r1 = rootRow(v.db, r0.type, r0.id);
+      info = { r0, r1, child };
+      return out;
+    });
+    const { r0, r1, child } = info;
+    const r = r1 || r0;
+    const label = labelOf(r.type, (r1 || r0).row);
+    const isRoot = !!typeOfPath(path)?.id && path.split('/').length === (r.type === 'zakat/years' ? 5 : 4);
+    let text;
+    if (create) text = `hat ${TYPES[r.type].noun} „${label}“ gemeinsam angelegt${r1.row.amount != null ? ` (${eur(r1.row.amount)})` : ''}`;
+    else if (isRoot && method === 'DELETE') text = `hat ${TYPES[r.type].noun} „${labelOf(r0.type, r0.row)}“ gelöscht`;
+    else if (isRoot && method === 'PUT') { const diff = diffText(r0.row, r1 && r1.row); text = `hat „${labelOf(r0.type, r0.row)}“ geändert${diff ? `: ${diff}` : ''}`; }
+    else {
+      text = `hat bei „${label}“ ${childText(method, path, input, child)}`;
+      if (r.type === 'debts' && r1) {
+        const f = hh.core.match('GET', '/api/debts');
+        const d = f.route.handler({ user: { id: r1.owner }, params: {}, query, body: {} }).find((x) => x.id === r1.id);
+        if (d) text += ` – jetzt offen ${eur(Math.max(0, d.remaining))}`;
+      }
+    }
+    await logActivity(`${r.type}:${r.id}`, `${text} – Begründung: ${reason}`);
+    return shiftIds(clone(res));
+  }
+  function readOwner(path, query) {
+    const r = rootOf(hh.db, path, query);
+    if (!r) throw new HttpError(404, 'Nicht gefunden.');
+    return r.owner;
+  }
+
+  // ---------- Eintrag gemeinsam machen / wieder privat ----------
+  function readTree(d, type, id) {
+    const T = TYPES[type];
+    const root = d.prepare(`SELECT * FROM ${T.table} WHERE id = ?`).get(Number(id));
+    if (!root) throw new HttpError(404, 'Nicht gefunden.');
+    const children = (T.children || []).map((c) => ({ ...c, rows: d.prepare(`SELECT * FROM ${c.table} WHERE ${c.fk} = ? ORDER BY id`).all(root.id) }));
+    const atts = [];
+    if (T.att) atts.push(...d.prepare('SELECT * FROM attachments WHERE owner_type = ? AND owner_id = ? ORDER BY id').all(T.att, root.id));
+    for (const c of children) if (c.att) for (const row of c.rows) atts.push(...d.prepare('SELECT * FROM attachments WHERE owner_type = ? AND owner_id = ? ORDER BY id').all(c.att, row.id));
+    return { type, root, children, atts };
+  }
+  function writeTree(d, pack, userId) {
+    const { id: _r, ...root } = pack.root;
+    root.user_id = userId;
+    const newId = insertRow(d, TYPES[pack.type].table, root);
+    const map = {}; // owner_type -> alte id -> neue id
+    if (TYPES[pack.type].att) map[TYPES[pack.type].att] = { [pack.root.id]: newId };
+    for (const c of pack.children) {
+      for (const row of c.rows) {
+        const { id: oldId, ...rest } = row;
+        if ('entry_id' in rest) rest.entry_id = null; // Buchungen bleiben, wo sie sind
+        const nid = insertRow(d, c.table, { ...rest, [c.fk]: newId });
+        if (c.att) (map[c.att] ||= {})[oldId] = nid;
+      }
     }
     for (const a of pack.atts) {
       const { id: _a, ...rest } = a;
-      insertRow(d1, 'attachments', { ...rest, user_id: ME.id, owner_id: a.owner_type === 'debt' ? newId : payIds[a.owner_id] });
+      insertRow(d, 'attachments', { ...rest, user_id: userId, owner_id: map[a.owner_type][a.owner_id] });
     }
     return newId;
   }
-  function dropDebt(d0, id) { // ohne die Dateien zu löschen – die gehören jetzt zur Kopie
-    d0.prepare(`DELETE FROM attachments WHERE (owner_type = 'debt' AND owner_id = ?)
-      OR (owner_type = 'debt_payment' AND owner_id IN (SELECT id FROM debt_payments WHERE debt_id = ?))`).run(id, id);
-    d0.prepare('DELETE FROM debt_payments WHERE debt_id = ?').run(id);
-    d0.prepare('DELETE FROM debts WHERE id = ?').run(id);
+  function dropTree(d, pack) { // ohne die Dateien zu löschen – die gehören jetzt zur Kopie
+    for (const a of pack.atts) d.prepare('DELETE FROM attachments WHERE id = ?').run(a.id);
+    for (const c of pack.children) for (const row of c.rows) d.prepare(`DELETE FROM ${c.table} WHERE id = ?`).run(row.id);
+    d.prepare(`DELETE FROM ${TYPES[pack.type].table} WHERE id = ?`).run(pack.root.id);
   }
-  const debtLabel = (d) => `${d.person}${d.title ? ` – ${d.title}` : ''}`;
-  Cloud.shareDebt = async (id) => {
-    await init(); await ensureData();
-    if (view) throw new HttpError(400, 'Bitte zuerst oben zu „meine Daten“ wechseln.');
-    await loadHH();
+  async function shareItem(type, id) {
+    await syncHH(true);
     await queue;
-    const pack = readDebt(db, Number(id));
-    // Belege bleiben, wo sie sind – der Haushalt darf sie ab jetzt ansehen
+    const pack = readTree(db, type, id);
     for (const a of pack.atts) await sb.from('shared_files').insert({ path: a.file_path, household_id: member.household_id }).then(() => {}, () => {});
-    const newId = await mutateHH((v) => writeDebt(v.db, pack, true));
-    await mutate(() => dropDebt(db, Number(id)));
-    await logActivity(`debt:${newId}`, `hat „${debtLabel(pack.debt)}“ gemeinsam gemacht – alle im Haushalt dürfen jetzt ändern`);
-    return { ok: true, id: newId };
-  };
-  Cloud.unshareDebt = async (id) => {
-    await init(); await ensureData();
-    if (view) throw new HttpError(400, 'Bitte zuerst oben zu „meine Daten“ wechseln.');
-    await loadHH();
-    const pack = readDebt(hh.db, Number(id));
-    const newId = await mutate(() => writeDebt(db, pack, false));
-    await mutateHH((v) => dropDebt(v.db, Number(id)));
-    await logActivity(`debt:${id}`, `hat „${debtLabel(pack.debt)}“ wieder privat gemacht – jetzt nur noch bei ${member.name}`);
-    return { ok: true, id: newId };
-  };
-
-  // gebuchte Geldbewegung zu einer gemeinsamen Schuld landet im eigenen Monat (wie bei eigenen Schulden)
-  function bookOwnDebtMovement(d, type, date, amount, note) {
-    const isDebt = d.direction === 'schuld';
-    const increase = type === 'erhoehung';
-    const incoming = isDebt ? increase : !increase;
-    const text = isDebt ? (increase ? `Geliehen von ${d.person}` : `Rückzahlung an ${d.person}`)
-      : (increase ? `Verliehen an ${d.person}` : `Rückzahlung von ${d.person}`);
-    return mutate(() => {
-      const found = core.match('POST', '/api/entries');
-      return found.route.handler({ user: ME, params: {}, query: new URLSearchParams(), body: {
-        date, amount, shop: d.person, kind: incoming ? 'weniger' : 'mehr',
-        category: isDebt && !increase ? 'Schulden & Raten' : 'Geliehenes / Rückzahlungen',
-        note: `${text} (gemeinsam)${note ? ' – ' + note : ''}` } });
-    });
+    let newId;
+    await mutateHH((v) => { newId = writeTree(v.db, readTree(db, type, id), localUser(v.db, auth.uid, member.name)); });
+    await mutate(() => { const cur = (() => { try { return readTree(db, type, id); } catch { return null; } })(); if (cur) dropTree(db, cur); });
+    await logActivity(`${type}:${newId}`, `hat ${TYPES[type].noun} „${labelOf(type, pack.root)}“ gemeinsam gemacht – alle im Haushalt dürfen jetzt ändern (zählt bei ${member.name})`);
+    return newId + OFF;
   }
-  const HH_PATHS = /^\/api\/(debts|payments|attachments|files)(\/|$)/;
-  async function hhApi(method, path, input, query) {
-    if (!HH_PATHS.test(path)) throw new HttpError(404, 'Nicht gefunden.');
-    await freshHH();
-    if (path === '/api/attachments' && method === 'GET') return attachments(query, hh);
-    const found = hh.core.match(method, path);
-    if (!found) throw new HttpError(404, 'Nicht gefunden.');
-    if (method === 'GET') return clone(found.route.handler({ user: ME, body: input, params: found.params, query }));
-    const before = hh.core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query, body: {} });
-    const debtOf = (id) => before.find((d) => d.id === Number(id));
-    const body = { ...input };
-    let book = null;
-    if (path === '/api/debts' || /^\/api\/debts\/\d+$/.test(path)) { body.auto_pay = false; body.in_budget = false; }
-    if (path === '/api/debts' && method === 'POST' && body.book) { book = 'erhoehung'; }
-    const pay = path.match(/^\/api\/debts\/(\d+)\/payments$/);
-    if (pay && body.book) book = body.type === 'erhoehung' ? 'erhoehung' : 'zahlung';
-    if (pay) body.note = `${String(body.note || '').trim().slice(0, 150)}${body.note ? ' · ' : ''}eingetragen von ${member.name}`;
-    delete body.book;
-    const result = await mutateHH((v) => {
-      const f = v.core.match(method, path);
-      return f.route.handler({ user: ME, body, params: f.params, query });
-    });
-    // Verlauf schreiben
-    const after = hh.core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query, body: {} });
-    const now = (id) => after.find((d) => d.id === Number(id));
-    let m;
-    if (path === '/api/debts' && method === 'POST') {
-      const d = now(result.id);
-      await logActivity(`debt:${result.id}`, `hat ${d.direction === 'schuld' ? 'die gemeinsame Schuld' : 'die gemeinsame Forderung'} „${debtLabel(d)}“ über ${eur(d.amount)} angelegt`);
-      if (book) await bookOwnDebtMovement(d, 'erhoehung', d.start_date || C.dateStr(new Date().toISOString().slice(0, 10)), d.amount, d.title);
-    } else if ((m = path.match(/^\/api\/debts\/(\d+)$/))) {
-      const d = debtOf(m[1]);
-      if (d) await logActivity(`debt:${d.id}`, method === 'DELETE' ? `hat „${debtLabel(d)}“ gelöscht` : `hat „${debtLabel(now(d.id) || d)}“ geändert`);
-    } else if (pay) {
-      const d = now(pay[1]);
-      const amount = C.num(input.amount, 'Betrag');
-      const what = body.type === 'erhoehung' ? `um ${eur(amount)} erhöht` : `${eur(amount)} ${d.direction === 'schuld' ? 'zurückgezahlt' : 'zurückbekommen'}`;
-      await logActivity(`debt:${d.id}`, `hat bei „${debtLabel(d)}“ ${what} – jetzt offen ${eur(Math.max(0, d.remaining))}`);
-      if (book) await bookOwnDebtMovement(d, book, body.date || input.date, amount, String(input.note || '').trim());
-    } else if ((m = path.match(/^\/api\/payments\/(\d+)$/))) {
-      const d = before.find((x) => x.payments.some((p) => p.id === Number(m[1])));
-      const p = d && d.payments.find((x) => x.id === Number(m[1]));
-      if (d) await logActivity(`debt:${d.id}`, `hat bei „${debtLabel(d)}“ den Eintrag über ${eur(p.amount)} vom ${p.date.split('-').reverse().join('.')} gelöscht`);
-    } else if (path.startsWith('/api/files/')) {
-      await logActivity('', 'hat einen Beleg bei einem gemeinsamen Eintrag gelöscht');
-    }
-    return result;
+  async function unshareItem(type, hhId, reason) {
+    await syncHH(true);
+    const pack = readTree(hh.db, type, hhId);
+    const me = myLocal(hh.db);
+    if (pack.root.user_id !== me) throw new HttpError(403, `Nur ${localName(hh.db, pack.root.user_id)} kann das wieder privat machen – es zählt bei ${localName(hh.db, pack.root.user_id)}.`);
+    const newId = await mutate(() => writeTree(db, readTree(hh.db, type, hhId), ME.id));
+    await mutateHH((v) => { try { dropTree(v.db, readTree(v.db, type, hhId)); } catch { /* schon weg */ } });
+    await logActivity(`${type}:${hhId}`, `hat ${TYPES[type].noun} „${labelOf(type, pack.root)}“ wieder privat gemacht – jetzt nur noch bei ${member.name}${reason ? ` – Begründung: ${reason}` : ''}`);
+    return newId;
   }
 
   // Zuordnung lernen: Wörter einer bestätigten Ausgabe merkt sich der Topf (für alle im Haushalt)
@@ -670,8 +834,8 @@
     return { ok: true };
   }
 
-  async function attachments(query, ctx = { core, db }) {
-    const list = ctx.core.match('GET', '/api/attachments').route.handler({ user: ME, query, body: {}, params: {} });
+  async function attachments(query, ctx = { core, db }, user = ME) {
+    const list = ctx.core.match('GET', '/api/attachments').route.handler({ user, query, body: {}, params: {} });
     if (!list.length) return [];
     const paths = list.map((a) => ctx.db.prepare('SELECT file_path FROM attachments WHERE id = ?').get(a.id).file_path);
     const { data } = await sb.storage.from(BUCKET).createSignedUrls(paths, 3600);
@@ -835,7 +999,33 @@
     if (adminUser && method === 'DELETE' && !adminUser[2]) return adminRpc('admin_delete_user', { p_user: adminUser[1] });
     if (path === '/api/me') return me();
     await ensureData();
-    if (path.startsWith('/api/hh/')) return hhApi(method, path.replace('/api/hh/', '/api/'), input, u.searchParams);
+    // 👥 Schalter im Formular: shared_field = Schalter war da, shared = angehakt
+    const shareField = !!input.shared_field;
+    const shareOn = input.shared === 'on' || input.shared === true;
+    delete input.shared_field; delete input.shared;
+    if (!view && hasSharedId(path, u.searchParams)) {
+      // gemeinsamer Eintrag (Nummer ab 1.000.000)
+      await syncHH(true);
+      const hp = toHHPath(path), hq = toHHQuery(u.searchParams);
+      if (method === 'GET') {
+        await queue;
+        if (hp === '/api/attachments') return shiftIds(await attachments(hq, hh, { id: readOwner(hp, hq) }));
+        const f = hh.core.match('GET', hp);
+        if (!f) throw new HttpError(404, 'Nicht gefunden.');
+        return shiftIds(clone(f.route.handler({ user: { id: readOwner(hp, hq) }, params: f.params, query: hq, body: input })));
+      }
+      const t = typeOfPath(hp);
+      const unshare = method === 'PUT' && shareField && !shareOn && t && t.id;
+      if (unshare && rootOf(hh.db, hp).owner !== myLocal(hh.db)) {
+        const o = rootOf(hh.db, hp).owner;
+        throw new HttpError(403, `Nur ${localName(hh.db, o)} kann das wieder privat machen – es zählt bei ${localName(hh.db, o)}.`);
+      }
+      const res = await hhWrite(method, hp, input, hq);
+      if (unshare) return { ok: true, id: await unshareItem(t.type, t.id, String(input.reason || '').trim()) };
+      return res;
+    }
+    // neuer Eintrag mit „👥 gemeinsam“ angehakt
+    if (!view && method === 'POST' && shareOn && typeOfPath(path) && !typeOfPath(path).id) return hhWrite('POST', path, input, u.searchParams, { create: true });
     if (path === '/api/household') return household(u.searchParams);
     if (path === '/api/pots' && method === 'GET') return potsFor(u.searchParams);
     if (path === '/api/pots' && method === 'POST') return createPot(input);
@@ -844,7 +1034,7 @@
     if (pm && method === 'DELETE') return deletePotRow('pots', pm[1]);
     pm = path.match(new RegExp(`^/api/pot-entries/${UUID}$`));
     if (pm && method === 'DELETE') return deletePotRow('pot_entries', pm[1]);
-    if (path === '/api/attachments' && method === 'GET') return attachments(u.searchParams, view || { core, db });
+    if (path === '/api/attachments' && method === 'GET') return attachments(u.searchParams, view || mergedCtx());
     if (view) {
       // Datenbank des Partners (Kopie im Speicher; Änderungen nur mit Erlaubnis)
       if (!view.core.match(method, path)) throw new HttpError(404, 'Nicht gefunden.');
@@ -857,37 +1047,42 @@
       await logActivity(`user:${view.uid}`, `hat bei ${view.name} ${describeChange(method, path, input)}`);
       return res;
     }
-    // eigene Schulden + gemeinsame (👥) in einer Liste
-    if (path === '/api/debts' && method === 'GET') {
-      await queue;
-      const own = clone(core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query: u.searchParams, body: {} }));
-      let shared = [];
-      try {
-        await freshHH();
-        shared = clone(hh.core.match('GET', '/api/debts').route.handler({ user: ME, params: {}, query: u.searchParams, body: {} }))
-          .map((d) => ({ ...d, shared: true }));
-      } catch { /* Haushalts-Datenbank noch nicht eingerichtet – nur eigene anzeigen */ }
-      return [...own, ...shared];
-    }
     if (!core.match(method, path)) throw new HttpError(404, 'Nicht gefunden.');
+    if (method === 'GET') {
+      // Lesen: eigene Daten + gemeinsame, die bei mir zählen; Listen zeigen auch die gemeinsamen der anderen
+      await queue;
+      await syncHH();
+      const ctx = mergedCtx();
+      const f = ctx.core.match(method, path);
+      let res = clone(f.route.handler({ user: ME, body: input, params: f.params, query: u.searchParams }));
+      res = markShared(path, res);
+      return addForeign(path, res, u.searchParams);
+    }
     const call = () => {
       const found = core.match(method, path); // nach dem Neuladen gehört die Route zur neuen Datenbank
       return found.route.handler({ user: ME, body: input, params: found.params, query: u.searchParams });
     };
-    if (method === 'GET') { await queue; return clone(call()); }
-    return mutate(call);
+    const res = await mutate(call);
+    // „👥 Gemeinsam“ bei einem eigenen Eintrag angehakt: in die Haushalts-Datenbank verschieben
+    const t = typeOfPath(path);
+    if (method === 'PUT' && shareField && shareOn && t && t.id && path.split('/').length === (t.type === 'zakat/years' ? 5 : 4)) {
+      return { ok: true, id: await shareItem(t.type, t.id) };
+    }
+    return res;
   };
 
   Cloud.upload = async (type, id, file) => {
     await init();
     await ensureData();
-    const shared = String(type).startsWith('hh:');
-    if (shared) { type = type.slice(3); await freshHH(); }
+    const shared = !view && Number(id) >= OFF;
+    if (shared) { id = Number(id) - OFF; await syncHH(true); }
     else if (viewLocked()) throw readOnly();
-    // gemeinsame Einträge: Datei im eigenen Ordner, für den Haushalt freigegeben
-    const target = shared ? { uid: auth.uid, core: hh.core } : view ? { uid: view.uid, core: view.core } : { uid: auth.uid, core };
     const query = new URLSearchParams({ type, id: String(id) });
-    const o = target.core.attOwner(ME.id, query);
+    // gemeinsame Einträge: Datei im eigenen Ordner, für den Haushalt freigegeben; zählt beim Besitzer des Eintrags
+    const sharedRoot = shared ? rootOf(hh.db, '/api/attachments', query) : null;
+    if (shared && !sharedRoot) throw new HttpError(404, 'Nicht gefunden.');
+    const target = shared ? { uid: auth.uid, core: hh.core, user: sharedRoot.owner } : view ? { uid: view.uid, core: view.core, user: ME.id } : { uid: auth.uid, core, user: ME.id };
+    const o = target.core.attOwner(target.user, query);
     if (target.core.attCount(o.type, o.id) >= target.core.MAX_FILES_PER_ITEM) throw new HttpError(400, `Maximal ${target.core.MAX_FILES_PER_ITEM} Belege pro Eintrag.`);
     const ftype = String(file.type || '').toLowerCase();
     if (!C.UPLOAD_TYPES[ftype]) throw new HttpError(415, 'Nur Fotos (JPG, PNG, WEBP, HEIC) oder PDF erlaubt.');
@@ -900,9 +1095,9 @@
     const up = await sb.storage.from(BUCKET).upload(path, file, { contentType: ftype, upsert: false });
     if (up.error) throw new HttpError(400, `Upload fehlgeschlagen: ${up.error.message}`);
     const insert = (c, d) => {
-      const owner = c.attOwner(ME.id, query);
+      const owner = c.attOwner(target.user, query);
       const newId = Number(d.prepare(`INSERT INTO attachments (user_id, owner_type, owner_id, file_name, file_type, file_path)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(ME.id, owner.type, owner.id, C.cleanFileName(file.name), ftype, path).lastInsertRowid);
+        VALUES (?, ?, ?, ?, ?, ?)`).run(target.user, owner.type, owner.id, C.cleanFileName(file.name), ftype, path).lastInsertRowid);
       return { ok: true, id: newId };
     };
     try {
@@ -910,8 +1105,8 @@
         const reg = await sb.from('shared_files').insert({ path, household_id: member.household_id });
         if (reg.error) throw offline(reg.error);
         const res = await mutateHH((v) => insert(v.core, v.db));
-        await logActivity(type === 'debt' ? `debt:${id}` : '', 'hat einen Beleg zu einem gemeinsamen Eintrag hinzugefügt');
-        return res;
+        await logActivity(`${sharedRoot.type}:${sharedRoot.id}`, `hat bei „${labelOf(sharedRoot.type, sharedRoot.row)}“ einen Beleg hinzugefügt (${C.cleanFileName(file.name)})`);
+        return shiftIds(res);
       }
       return await (view ? mutateView((v) => insert(v.core, v.db)) : mutate(() => insert(core, db)));
     } catch (err) {
