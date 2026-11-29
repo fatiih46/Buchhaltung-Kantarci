@@ -517,3 +517,30 @@ test('Laufzeit: Fixkosten/Einkommen „läuft bis“, Schulden und Forderungen a
   assert.equal(r.status, 400);
   assert.match(r.data.error, /automatische/);
 });
+
+test('Geschenk mit Teilzahlungen: kostet 1.500 €, 200 € angezahlt, per ＋ weitere Zahlungen', async () => {
+  const c = client();
+  await c('POST', '/api/register', { name: 'G', email: 'geschenk@example.com', password: 'geheim123', householdName: 'G' });
+  const t = new Date();
+  const ym = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`;
+  const today = `${ym}-${String(t.getDate()).padStart(2, '0')}`;
+  const { id } = (await c('POST', '/api/birthdays', { name: 'Schwester', day: 1, month: 1 })).data;
+  let b = (await c('GET', '/api/birthdays')).data.find((x) => x.id === id);
+  await c('PUT', `/api/birthdays/${id}/gift`, { year: b.nextYear, idea: 'Goldkette', price: '1.500', status: 'gekauft', book: 'on' });
+  let r = await c('POST', `/api/birthdays/${id}/gift/payments`, { year: b.nextYear, amount: '200', date: today, book: 'on', note: 'Anzahlung' });
+  assert.equal(r.status, 200);
+  await c('POST', `/api/birthdays/${id}/gift/payments`, { year: b.nextYear, amount: '300', date: today });
+  b = (await c('GET', '/api/birthdays')).data.find((x) => x.id === id);
+  assert.deepEqual([b.gift.cost, b.gift.paid, b.gift.open, b.gift.payments.length], [1500, 500, 1000, 2]);
+  assert.equal(b.gift.entry_id, null, 'mit Teilzahlungen wird nicht der ganze Preis gebucht');
+  const entries = (await c('GET', `/api/entries?month=${ym}`)).data.filter((e) => e.category === 'Geschenke');
+  assert.deepEqual(entries.map((e) => e.amount), [200], 'nur die angehakte Zahlung ist als Ausgabe gebucht');
+  assert.match(entries[0].note, /Goldkette \(Teilzahlung\) – Anzahlung/);
+  // Zahlung löschen nimmt auch die Buchung zurück
+  const first = b.gift.payments.find((p) => p.amount === 200);
+  assert.equal((await c('DELETE', `/api/gift-payments/${first.id}`)).status, 200);
+  b = (await c('GET', '/api/birthdays')).data.find((x) => x.id === id);
+  assert.deepEqual([b.gift.paid, b.gift.open], [300, 1200]);
+  assert.equal((await c('GET', `/api/entries?month=${ym}`)).data.filter((e) => e.category === 'Geschenke').length, 0);
+  assert.equal((await c('POST', `/api/birthdays/${id}/gift/payments`, { year: b.nextYear, amount: '0', date: today })).status, 400);
+});

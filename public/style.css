@@ -494,3 +494,7 @@ li.shared { border-left: 3px solid #4a9be0; }
 .activity { list-style: none; margin: 0; padding: 0; display: grid; gap: .1rem; }
 .activity li { padding: .55rem .2rem; border-bottom: 1px solid var(--line); line-height: 1.35; }
 .activity li.mine { opacity: .8; }
+/* Schulden & Forderungen in einem Reiter */
+.list-section { background: none !important; border-left: 0 !important; padding-top: 1rem !important; }
+.section-title { font-weight: 700; font-size: 1.02rem; }
+.progress.in i { background: var(--pos, #2f8f6f); }

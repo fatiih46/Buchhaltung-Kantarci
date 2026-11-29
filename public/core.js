@@ -267,6 +267,16 @@ function migrate() {
     value TEXT NOT NULL,
     PRIMARY KEY (user_id, key)
   );
+  -- Teilzahlungen für ein Geschenk (z. B. kostet 1.500 €, 200 € schon bezahlt)
+  CREATE TABLE IF NOT EXISTS gift_payments (
+    id INTEGER PRIMARY KEY,
+    birthday_id INTEGER NOT NULL REFERENCES birthdays(id) ON DELETE CASCADE,
+    year INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    amount REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL
+  );
   `);
 }
 
@@ -322,6 +332,7 @@ function birthdaysFor(userId) {
   const today = todayParts();
   const list = db.prepare('SELECT * FROM birthdays WHERE user_id = ?').all(userId);
   const giftStmt = db.prepare('SELECT * FROM gifts WHERE birthday_id = ? ORDER BY year DESC');
+  const giftPayStmt = db.prepare('SELECT * FROM gift_payments WHERE birthday_id = ? ORDER BY date DESC, id DESC');
   return list.map((b) => {
     // 29. Februar in Nicht-Schaltjahren -> 28. Februar
     const dateIn = (y) => {
@@ -332,7 +343,20 @@ function birthdaysFor(userId) {
     if (dateIn(nextYear) < today.date) nextYear++;
     const next = dateIn(nextYear);
     const daysUntil = Math.round((next - today.date) / 86400_000);
-    const gifts = giftStmt.all(b.id).map((g) => ({ ...g }));
+    const pays = giftPayStmt.all(b.id);
+    // Kosten = Preis (sonst Budget); bezahlt = Summe der Teilzahlungen; offen = Rest
+    const withPay = (g) => {
+      const payments = pays.filter((p) => p.year === g.year);
+      const paid = round2(payments.reduce((s, p) => s + p.amount, 0));
+      const cost = g.price || g.budget || 0;
+      return { ...g, payments, paid, cost, open: round2(Math.max(0, cost - paid)) };
+    };
+    const gifts = giftStmt.all(b.id).map(withPay);
+    // Zahlungen für ein Jahr ohne geplantes Geschenk: trotzdem anzeigen
+    for (const y of new Set(pays.map((p) => p.year))) {
+      if (!gifts.some((g) => g.year === y)) gifts.push(withPay({ birthday_id: b.id, year: y, idea: '', budget: 0, price: 0, status: 'offen', entry_id: null }));
+    }
+    gifts.sort((x, y) => y.year - x.year);
     const gift = gifts.find((g) => g.year === nextYear) || null;
     const iso = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
     return { ...b, nextYear, nextDate: iso, daysUntil, turns: b.year ? nextYear - b.year : null, gift, gifts };
@@ -808,7 +832,9 @@ route('PUT', '/api/birthdays/:id/gift', ({ user, body, params }) => {
   } else if (entryId && price <= 0) {
     deleteEntry(user.id, entryId);
     entryId = null;
-  } else if (!entryId && bought && price > 0 && (body.book === true || body.book === 'on')) {
+  } else if (!entryId && bought && price > 0 && (body.book === true || body.book === 'on')
+    // mit Teilzahlungen wird jede Zahlung einzeln gebucht – nicht noch einmal der ganze Preis
+    && !db.prepare('SELECT 1 FROM gift_payments WHERE birthday_id = ? AND year = ?').get(b.id, year)) {
     const t = todayParts();
     entryId = bookEntry(user.id, {
       date: `${t.y}-${String(t.m).padStart(2, '0')}-${String(t.d).padStart(2, '0')}`,
@@ -823,6 +849,37 @@ route('PUT', '/api/birthdays/:id/gift', ({ user, body, params }) => {
   return { ok: true };
 });
 
+
+// Teilzahlung für ein Geschenk (optional als Ausgabe „Geschenke“ im Monat gebucht)
+route('POST', '/api/birthdays/:id/gift/payments', ({ user, body, params }) => {
+  const b = db.prepare('SELECT * FROM birthdays WHERE id = ? AND user_id = ?').get(params.id, user.id);
+  if (!b) throw new HttpError(404, 'Nicht gefunden.');
+  const year = num(body.year, 'Jahr', { min: 1900, max: 2100 });
+  const date = dateStr(body.date);
+  const amount = num(body.amount, 'Betrag', { min: 0.01 });
+  const note = typeof body.note === 'string' ? body.note.trim().slice(0, 200) : '';
+  const g = db.prepare('SELECT * FROM gifts WHERE birthday_id = ? AND year = ?').get(b.id, year);
+  // war schon der ganze Preis gebucht: ab jetzt zählen die einzelnen Zahlungen (sonst doppelt)
+  if (g && g.entry_id) {
+    db.prepare('UPDATE gifts SET entry_id = NULL WHERE birthday_id = ? AND year = ?').run(b.id, year);
+    deleteEntry(user.id, g.entry_id);
+  }
+  const entryId = isChecked(body.book) ? bookEntry(user.id, {
+    date, kind: 'mehr', category: 'Geschenke', amount,
+    note: `Geschenk für ${b.name}${g && g.idea ? ': ' + g.idea : ''} (Teilzahlung)${note ? ' – ' + note : ''}`,
+  }) : null;
+  const id = Number(db.prepare('INSERT INTO gift_payments (birthday_id, year, date, amount, note, entry_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(b.id, year, date, amount, note, entryId).lastInsertRowid);
+  return { ok: true, id };
+});
+route('DELETE', '/api/gift-payments/:id', ({ user, params }) => {
+  const p = db.prepare(`SELECT p.* FROM gift_payments p JOIN birthdays b ON b.id = p.birthday_id
+    WHERE p.id = ? AND b.user_id = ?`).get(params.id, user.id);
+  if (!p) throw new HttpError(404, 'Nicht gefunden.');
+  db.prepare('DELETE FROM gift_payments WHERE id = ?').run(p.id);
+  if (p.entry_id) deleteEntry(user.id, p.entry_id);
+  return { ok: true };
+});
 
 // CSV-Export der eigenen Buchungen
 function exportCsv(userId) {

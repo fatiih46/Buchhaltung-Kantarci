@@ -244,6 +244,7 @@ $$('[data-tab]').forEach((b) => b.addEventListener('click', () => switchTab(b.da
 // Schulden, Forderungen, Vermögen, Zekât und Geburtstage teilen sich eine Ansicht
 const LIST_TABS = ['schuld', 'forderung', 'vermoegen', 'zekat', 'geburtstag'];
 function switchTab(tab) {
+  if (tab === 'forderung') tab = 'schuld'; // Schulden & Forderungen sind ein Reiter
   state.tab = tab;
   if (LIST_TABS.includes(tab)) state.list = tab;
   const view = LIST_TABS.includes(tab) ? 'lists' : tab;
@@ -1657,7 +1658,7 @@ $('#listAdd').addEventListener('click', () => {
 });
 
 const LIST_TEXT = {
-  schuld: { title: 'Meine Schulden', add: 'Schuld', hint: 'Was du noch zurückzahlen musst – Kredite, Ratenkäufe, geliehenes Geld. Mit „± Eintragen“ erfasst du Teilzahlungen oder wenn du dir noch mehr geliehen hast – der offene Betrag rechnet sich selbst.', empty: 'Keine Schulden eingetragen. 🎉' },
+  schuld: { title: 'Schulden & Forderungen', add: 'Schuld', hint: 'Oben, was du noch zurückzahlen musst – unten, was du noch zurückbekommst. Mit „± Eintragen“ erfasst du Teilzahlungen; der offene Betrag rechnet sich selbst.', empty: '' },
   forderung: { title: 'Bekomme ich zurück', add: 'Forderung', hint: 'Geld, das du verliehen hast oder das dir noch jemand schuldet. Mit „± Eintragen“ erfasst du Teil-Rückzahlungen oder wenn du noch mehr verliehen hast.', empty: 'Niemand schuldet dir etwas.' },
   vermoegen: { title: 'Mein Vermögen', add: 'Posten', hint: 'Nur zur Übersicht: Konten, Bargeld, Gold, Aktien & Co. Nichts davon wird von deinem verfügbaren Geld oder deinen Schulden abgezogen. Gold und Silber in Gramm – mit dem aktuellen Grammpreis rechnet die App den Wert aus.', empty: 'Noch nichts eingetragen. Tippe auf „＋ Neu“, z. B. für dein Tagesgeld oder deinen Goldschmuck.' },
   zekat: { title: 'Zekât', add: 'Jahr', hint: 'Pro Jahr: wie viel Zekât du geben musst, was du schon gegeben hast und was noch offen ist. Alle Zahlungen mit Belegen bleiben als Dokumentation über die Jahre erhalten.', empty: 'Noch kein Zekât-Jahr angelegt. Tippe auf „＋ Neu“.' },
@@ -1666,6 +1667,7 @@ const LIST_TEXT = {
 
 async function renderLists() {
   const t = LIST_TEXT[state.list];
+  $('#listAdd').hidden = false;
   $('#listTitle').textContent = t.title;
   $('#listHint').textContent = t.hint;
   $('#listEmpty').textContent = t.empty;
@@ -1674,18 +1676,20 @@ async function renderLists() {
   if (state.list === 'vermoegen') return renderAssets();
 
   const all = await api('GET', '/api/debts');
-  const debts = all.filter((d) => d.direction === state.list).sort((a, b) => a.done - b.done);
-  const isDebt = state.list === 'schuld';
-  const open = debts.reduce((s, d) => s + Math.max(0, d.remaining), 0);
-  const paid = debts.reduce((s, d) => s + d.paid + d.autoPaid, 0);
-  const rates = debts.filter((d) => !d.done).reduce((s, d) => s + d.monthly_rate, 0);
-  $('#listSummary').innerHTML = debts.length ? `<div class="summary-row">
-      <div><small>Noch offen</small><strong class="${isDebt ? 'neg' : 'pos'}">${fmt(open)}</strong></div>
-      <div><small>${isDebt ? 'Schon zurückgezahlt' : 'Schon erhalten'}</small><strong>${fmt(paid)}</strong></div>
+  const byDir = (dir) => all.filter((d) => d.direction === dir).sort((a, b) => a.done - b.done);
+  const schulden = byDir('schuld'), forderungen = byDir('forderung');
+  const openOf = (list) => list.filter((d) => !d.foreign).reduce((s, d) => s + Math.max(0, d.remaining), 0);
+  const owe = openOf(schulden), get = openOf(forderungen);
+  const rates = schulden.filter((d) => !d.done && !d.foreign).reduce((s, d) => s + d.monthly_rate, 0);
+  $('#listAdd').hidden = true; // eigene ＋-Knöpfe pro Abschnitt
+  $('#listSummary').innerHTML = all.length ? `<div class="summary-row">
+      <div><small>Ich schulde noch</small><strong class="neg">${fmt(owe)}</strong></div>
+      <div><small>Bekomme ich noch</small><strong class="pos">${fmt(get)}</strong></div>
       ${rates > 0 ? `<div><small>Raten / Monat</small><strong>${fmt(rates)}</strong></div>` : ''}
     </div>` : '';
-  $('#listEmpty').hidden = debts.length > 0;
-  $('#listBody').innerHTML = debts.map((d) => {
+  $('#listEmpty').hidden = true;
+  const row = (d) => {
+    const isDebt = d.direction === 'schuld';
     const pct = Math.min(100, ((d.paid + d.autoPaid) / d.total) * 100);
     const meta = [
       d.auto_pay && d.monthly_rate > 0 && !d.done ? `🔁 ${fmt(d.monthly_rate)} jeden Monat automatisch${d.autoEnd ? ` bis ${fmtMonth(d.autoEnd)}` : ''}${d.autoMonths ? ` · schon ${d.autoMonths}× (${fmt(d.autoPaid)})` : ' · startet ' + fmtDate(d.start_date)}` : '',
@@ -1700,17 +1704,25 @@ async function renderLists() {
         ${d.increased > 0 ? `<div class="meta">${fmt(d.amount)} + ${fmt(d.increased)} ${isDebt ? 'nachträglich geliehen' : 'nachträglich verliehen'}</div>` : ''}
         ${meta ? `<div class="meta">${meta}</div>` : ''}
         ${d.filesTotal ? `<div class="meta clip">📎 ${d.filesTotal} Beleg${d.filesTotal === 1 ? '' : 'e'}</div>` : ''}
-        <div class="progress"><i style="width:${pct}%"></i></div>
+        <div class="progress ${isDebt ? '' : 'in'}"><i style="width:${pct}%"></i></div>
       </div>
       <div class="row-actions">
         ${d.done ? '<span class="pill done">erledigt ✓</span>' : ''}
         <button type="button" class="btn small" data-pay="${d.id}">± Eintragen</button>
       </div>
-      ${delBtn(`${debtBase(d)}/debts/${d.id}`, d.person + (d.title ? ' – ' + d.title : ''), d.shared ? 'Gemeinsamer Eintrag – er wird für alle im Haushalt gelöscht, mit allen Teilzahlungen und Belegen.' : 'Alle Teilzahlungen und Belege dazu werden auch gelöscht.')}
+      ${delBtn(`/api/debts/${d.id}`, d.person + (d.title ? ' – ' + d.title : ''), d.shared ? 'Gemeinsamer Eintrag – er wird für alle im Haushalt gelöscht, mit allen Teilzahlungen und Belegen.' : 'Alle Teilzahlungen und Belege dazu werden auch gelöscht.')}
     </li>`;
-  }).join('');
+  };
+  const section = (dir, list, title, open, empty) => `
+    <li class="list-section"><div class="grow"><div class="section-title">${title}</div>
+      <div class="meta">${list.length ? `noch offen <strong class="num ${dir === 'schuld' ? 'neg' : 'pos'}">${fmt(open)}</strong>` : empty}</div></div>
+      <button type="button" class="btn small" data-new-debt="${dir}">＋ ${dir === 'schuld' ? 'Schuld' : 'Forderung'}</button></li>
+    ${list.map(row).join('')}`;
+  $('#listBody').innerHTML = section('schuld', schulden, '📉 Ich schulde', owe, 'Keine Schulden eingetragen. 🎉')
+    + section('forderung', forderungen, '📈 Bekomme ich zurück', get, 'Niemand schuldet dir etwas.');
+  $$('#listBody [data-new-debt]').forEach((b) => b.addEventListener('click', () => openDebtDialog({ direction: b.dataset.newDebt })));
   $$('#listBody li[data-id]').forEach((li) => li.addEventListener('click', (e) => {
-    const d = debts.find((x) => x.id === Number(li.dataset.id));
+    const d = all.find((x) => x.id === Number(li.dataset.id));
     if (e.target.closest('[data-pay]')) openPaymentDialog(d); else openDebtDialog(d);
   }));
 }
@@ -1865,11 +1877,13 @@ function openPaymentDialog(debt, choices = null) {
 async function renderBirthdays() {
   const list = await api('GET', '/api/birthdays');
   const thisYear = list.filter((b) => b.gift);
-  const budget = thisYear.reduce((s, b) => s + (b.gift.price || b.gift.budget || 0), 0);
+  const budget = thisYear.filter((b) => !b.foreign).reduce((s, b) => s + (b.gift.price || b.gift.budget || 0), 0);
+  const stillOpen = thisYear.filter((b) => !b.foreign && b.gift.paid > 0).reduce((s, b) => s + b.gift.open, 0);
   const soon = list.filter((b) => b.daysUntil <= 30).length;
   $('#listSummary').innerHTML = list.length ? `<div class="summary-row">
       <div><small>Nächste 30 Tage</small><strong>${soon} Geburtstag${soon === 1 ? '' : 'e'}</strong></div>
       <div><small>Geplante Geschenke</small><strong>${fmt(budget)}</strong></div>
+      ${stillOpen ? `<div><small>Noch zu bezahlen</small><strong class="neg">${fmt(stillOpen)}</strong></div>` : ''}
     </div>` : '';
   $('#listEmpty').hidden = list.length > 0;
   $('#listBody').innerHTML = list.map((b) => {
@@ -1877,19 +1891,63 @@ async function renderBirthdays() {
     const g = b.gift;
     const giftText = g && g.idea ? esc(g.idea) : 'Noch kein Geschenk geplant';
     const money = g ? (g.price ? fmt(g.price) : g.budget ? `Budget ${fmt(g.budget)}` : '') : '';
+    const paidLine = g && g.paid > 0 ? `<div class="meta">💶 bezahlt <strong class="num">${fmt(g.paid)}</strong>${g.cost ? ` von ${fmt(g.cost)} · offen <strong class="num ${g.open > 0 ? 'neg' : 'pos'}">${fmt(g.open)}</strong>` : ''}</div>
+        ${g.cost ? `<div class="progress"><i style="width:${Math.min(100, (g.paid / g.cost) * 100)}%"></i></div>` : ''}` : '';
     return `<li data-id="${b.id}" class="${b.shared ? 'shared' : ''}">
       <div class="date-badge ${b.daysUntil <= 14 ? 'soon' : ''}"><b>${d.getDate()}</b><small>${d.toLocaleDateString('de-DE', { month: 'short' })}</small></div>
       <div class="grow">
         <div class="title">${esc(b.name)}${shareBadge(b, 'birthdays', b.name)}</div>
         <div class="meta">${b.turns ? `wird ${b.turns} · ` : ''}${inDays(b.daysUntil)}</div>
         <div class="meta">🎁 ${giftText}${money ? ' · ' + money : ''}</div>
+        ${paidLine}
       </div>
-      <span class="pill ${g?.status || 'offen'}">${GIFT_STATUS[g?.status || 'offen']}</span>
+      <div class="row-actions">
+        <span class="pill ${g?.status || 'offen'}">${GIFT_STATUS[g?.status || 'offen']}</span>
+        <button type="button" class="btn small" data-gift-pay="${b.id}">＋ Zahlung</button>
+      </div>
       ${delBtn(`/api/birthdays/${b.id}`, b.name, 'Die geplanten Geschenke werden auch gelöscht.')}
     </li>`;
   }).join('');
-  $$('#listBody li[data-id]').forEach((li) => li.addEventListener('click', () =>
-    openBirthdayDialog(list.find((b) => b.id === Number(li.dataset.id)))));
+  $$('#listBody li[data-id]').forEach((li) => li.addEventListener('click', (e) => {
+    const b = list.find((x) => x.id === Number(li.dataset.id));
+    if (e.target.closest('[data-gift-pay]')) openGiftPaymentDialog(b); else openBirthdayDialog(b);
+  }));
+}
+
+// Teilzahlung für ein Geschenk: z. B. kostet 1.500 €, heute 200 € angezahlt
+function openGiftPaymentDialog(b) {
+  const g = b.gift || { year: b.nextYear, cost: 0, paid: 0, open: 0, price: 0, budget: 0, idea: '', status: 'offen' };
+  openDialog({
+    title: `🎁 Zahlung für ${b.name}`,
+    html: `
+      ${reasonField(b)}
+      <p class="muted small" style="margin:0">${g.idea ? `${esc(g.idea)} · ` : ''}${g.cost ? `kostet ${fmt(g.cost)} · schon bezahlt ${fmt(g.paid)} · offen <strong>${fmt(g.open)}</strong>` : `schon bezahlt ${fmt(g.paid)}`}</p>
+      ${g.price ? '' : `<label>Was kostet das Geschenk insgesamt? (€) <input name="price" inputmode="decimal" value="${g.budget ? String(g.budget).replace('.', ',') : ''}" placeholder="z. B. 1.500"></label>`}
+      <div class="row2">
+        ${amountInput(null, 'Jetzt bezahlt (€)')}
+        <label>Datum <input type="date" name="date" required value="${todayIso()}"></label>
+      </div>
+      <label>Notiz <input name="note" maxlength="200" placeholder="optional, z. B. Anzahlung, 2. Rate"></label>
+      <label class="check"><input type="checkbox" name="book" checked> Als Ausgabe (Geschenke) in diesem Monat buchen</label>
+      <div class="hint" data-gift-after></div>`,
+    onOpen: (body) => {
+      const upd = () => {
+        const cost = g.price || parseAmount($('[name=price]', body)?.value) || g.cost;
+        const amt = parseAmount($('[name=amount]', body).value);
+        $('[data-gift-after]', body).innerHTML = amt && cost ? `Danach offen: <strong>${fmt(Math.max(0, cost - g.paid - amt))}</strong>` : '';
+      };
+      body.addEventListener('input', upd);
+      upd();
+    },
+    onSave: async (d) => {
+      // Gesamtpreis gleich mit speichern, falls er noch fehlte
+      if (!g.price && parseAmount(d.price)) {
+        await api('PUT', `/api/birthdays/${b.id}/gift`, { year: g.year, idea: g.idea, budget: g.budget || '', price: d.price, status: g.status, reason: d.reason });
+      }
+      await api('POST', `/api/birthdays/${b.id}/gift/payments`, { year: g.year, amount: d.amount, date: d.date, note: d.note, book: d.book, reason: d.reason });
+      return { toast: `🎁 ${fmt(parseAmount(d.amount))} eingetragen` };
+    },
+  });
 }
 
 function openBirthdayDialog(item) {
@@ -1913,15 +1971,31 @@ function openBirthdayDialog(item) {
       <label>Geschenkidee <input name="idea" maxlength="200" value="${esc(g.idea)}" placeholder="z. B. Parfum, Gutschein"></label>
       <div class="row2">
         <label>Budget (€) <input name="budget" inputmode="decimal" value="${g.budget ? String(g.budget).replace('.', ',') : ''}"></label>
-        <label>Tatsächlicher Preis (€) <input name="price" inputmode="decimal" value="${g.price ? String(g.price).replace('.', ',') : ''}"></label>
+        <label>Kostet insgesamt (€) <input name="price" inputmode="decimal" value="${g.price ? String(g.price).replace('.', ',') : ''}"></label>
       </div>
       <label>Status <select name="status">${Object.entries(GIFT_STATUS).map(([k, l]) =>
         `<option value="${k}" ${(g.status || 'offen') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       ${g.entry_id ? '<div class="hint">✓ Bereits als Ausgabe gebucht – Preisänderungen werden übernommen.</div>'
-        : '<label class="check"><input type="checkbox" name="book" checked> Wenn gekauft: Preis als Ausgabe (Geschenke) buchen</label>'}
+        : g.paid > 0 ? '' : '<label class="check"><input type="checkbox" name="book" checked> Wenn gekauft: Preis als Ausgabe (Geschenke) buchen</label>'}
+      ${isEdit ? `<div class="subhead">Bezahlt ${g.paid ? `${fmt(g.paid)}${g.cost ? ` von ${fmt(g.cost)} · offen ${fmt(g.open)}` : ''}` : '– noch nichts'}</div>
+        ${(g.payments || []).length ? `<ul class="history">${g.payments.map((p) => `<li><span>${fmtDate(p.date)}${p.note ? ' · ' + esc(p.note) : ''}${p.entry_id ? ' · <span class="muted">gebucht</span>' : ''}</span>
+          <span class="num">${fmt(p.amount)} <button type="button" class="x-btn" data-del-gift-payment="${p.id}" aria-label="Zahlung löschen">×</button></span></li>`).join('')}</ul>` : ''}
+        <button type="button" class="btn small" data-add-gift-payment>＋ Zahlung eintragen</button>` : ''}
       <label>Notiz <input name="note" maxlength="300" value="${esc(item?.note)}" placeholder="z. B. Kleidergröße, Hobbys"></label>
       ${past.length ? `<div class="subhead">Frühere Geschenke</div><ul class="history">${past.map((x) =>
         `<li><span>${x.year}: ${esc(x.idea || '–')}</span><span class="num">${x.price ? fmt(x.price) : ''}</span></li>`).join('')}</ul>` : ''}`,
+    onOpen: (body) => {
+      body.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-add-gift-payment]')) { dlg.close(); openGiftPaymentDialog(item); return; }
+        const del = e.target.closest('[data-del-gift-payment]');
+        if (!del || !confirm('Diese Zahlung löschen?')) return;
+        try {
+          await api('DELETE', `/api/gift-payments/${del.dataset.delGiftPayment}`, { reason: $('[name=reason]', body)?.value || undefined });
+          del.closest('li').remove();
+          render();
+        } catch (err) { toast(err.message); }
+      });
+    },
     onSave: async (d) => {
       let id = item?.id;
       if (isEdit) await api('PUT', `/api/birthdays/${id}`, d);

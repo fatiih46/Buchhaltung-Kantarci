@@ -876,11 +876,50 @@ ${dd}      17:12
   assert.equal((await api(fatih, 'GET', '/api/summary?month=2026-12')).fixedTotal, 800);
   await shot(fatih, 'cloud-7-kosten-fix.png', true);
   // Listen-Bereiche direkt oben erreichbar
-  for (const [tab, title] of [['schuld', 'Meine Schulden'], ['forderung', 'Bekomme ich zurück'], ['vermoegen', 'Mein Vermögen'], ['zekat', 'Zekât'], ['geburtstag', 'Geburtstage & Geschenke']]) {
+  for (const [tab, title] of [['schuld', 'Schulden & Forderungen'], ['vermoegen', 'Mein Vermögen'], ['zekat', 'Zekât'], ['geburtstag', 'Geburtstage & Geschenke']]) {
     await fatih.click(`.topnav [data-tab=${tab}]`);
     await fatih.waitForFunction((t) => document.querySelector('#listTitle').textContent === t, title);
     assert.equal(await fatih.isVisible('section[data-view=lists]'), true);
   }
+  assert.equal(await fatih.$('.topnav [data-tab=forderung]'), null, 'Schulden und Forderungen sind ein Reiter');
+  // ein Reiter, zwei Abschnitte mit eigenem ＋
+  await fatih.click('.topnav [data-tab=schuld]');
+  await fatih.waitForSelector('#listBody [data-new-debt=forderung]');
+  const sections = await fatih.$$eval('#listBody .section-title', (els) => els.map((e) => e.textContent));
+  assert.deepEqual(sections, ['📉 Ich schulde', '📈 Bekomme ich zurück']);
+  assert.equal(await fatih.isVisible('#listAdd'), false);
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-37-schulden-forderungen.png', true);
+  await fatih.click('#listBody [data-new-debt=forderung]');
+  await fatih.waitForSelector('#dlg[open]');
+  assert.equal(await fatih.textContent('#dlgTitle'), 'Neue Forderung');
+  await fatih.click('#dlgCancel');
+  // Geschenk mit Teilzahlung: kostet 1.500 €, 200 € angezahlt (per ＋ Zahlung)
+  const { id: schwesterId } = await api(fatih, 'POST', '/api/birthdays', { name: 'Schwester', day: 28, month: 12 });
+  await fatih.click('.topnav [data-tab=geburtstag]');
+  await fatih.waitForSelector(`#listBody li[data-id="${schwesterId}"] [data-gift-pay]`);
+  await fatih.click(`#listBody li[data-id="${schwesterId}"] [data-gift-pay]`);
+  await fatih.waitForSelector('#dlg[open] [name=price]');
+  await fatih.fill('#dlgBody [name=price]', '1.500');
+  await fatih.fill('#dlgBody [name=amount]', '200');
+  await fatih.waitForFunction(() => document.querySelector('[data-gift-after]').textContent.includes('1.300,00'));
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.waitForFunction((id) => /bezahlt\s*200,00\s€\s*von\s*1\.500,00\s€\s*·\s*offen\s*1\.300,00/.test(document.querySelector(`#listBody li[data-id="${id}"]`)?.textContent || ''), schwesterId);
+  await fatih.click(`#listBody li[data-id="${schwesterId}"] [data-gift-pay]`);
+  await fatih.waitForSelector('#dlg[open] [name=amount]');
+  assert.equal(await fatih.$('#dlgBody [name=price]'), null, 'Preis steht schon fest');
+  await fatih.fill('#dlgBody [name=amount]', '300');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  const schwester = (await api(fatih, 'GET', '/api/birthdays')).find((b) => b.id === schwesterId);
+  assert.deepEqual([schwester.gift.paid, schwester.gift.open, schwester.gift.payments.length], [500, 1000, 2]);
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-38-geschenk-teilzahlung.png');
+  await api(fatih, 'DELETE', `/api/birthdays/${schwesterId}`);
+  // gebuchte Ausgaben wieder entfernen, damit spätere Summen stimmen
+  const giftEntries = (await api(fatih, 'GET', `/api/entries?month=${curYm}`)).filter((e) => /Geschenk für Schwester/.test(e.note));
+  for (const e of giftEntries) await api(fatih, 'DELETE', `/api/entries/${e.id}`);
   // „＋“ unten rechts: Schnell eintragen
   await fatih.click('.topnav [data-tab=kosten]');
   await fatih.click('[data-kosten=variabel]');

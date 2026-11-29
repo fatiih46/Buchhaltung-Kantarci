@@ -1,0 +1,37 @@
+# Führt supabase/setup.sql nach jedem Update automatisch in der Supabase-Datenbank aus –
+# dann muss niemand mehr den Text kopieren und im SQL Editor einfügen.
+# Einmalig nötig: das Geheimnis SUPABASE_DB_URL (Verbindungsadresse mit Passwort), siehe docs/CLOUD.md, Schritt 9.
+# Das Skript kann gefahrlos mehrfach laufen; es löscht keine Daten.
+name: Datenbank aktualisieren
+
+on:
+  push:
+    branches: [main]
+    paths: ['supabase/setup.sql']
+  workflow_dispatch:   # von Hand: „Actions“ → „Datenbank aktualisieren“ → „Run workflow“
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-setup
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: setup.sql in Supabase ausführen
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$DB_URL" ]; then
+            echo "::warning::Noch nicht eingerichtet: Geheimnis SUPABASE_DB_URL fehlt (docs/CLOUD.md, Schritt 9). Bis dahin setup.sql von Hand im Supabase SQL Editor ausführen."
+            exit 0
+          fi
+          command -v psql >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client; }
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -q -f supabase/setup.sql
+          echo "✅ Datenbank ist auf dem neuesten Stand."
