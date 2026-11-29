@@ -78,7 +78,7 @@ module.exports = async function createBackend(setupSql) {
           : '';
         let sql;
         if (q.action === 'select') {
-          sql = `select ${cols(q.cols)} from ${t}${where}${q.order ? ` order by ${ident(q.order)}` : ''}`;
+          sql = `select ${cols(q.cols)} from ${t}${where}${q.order ? ` order by ${ident(q.order)}${q.desc ? ' desc' : ''}` : ''}${q.limit ? ` limit ${Number(q.limit)}` : ''}`;
         } else if (q.action === 'delete') {
           sql = `delete from ${t}${where}`;
         } else {

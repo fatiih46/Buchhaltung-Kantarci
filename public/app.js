@@ -36,6 +36,12 @@ async function api(method, url, body) {
     try { return await Cloud.api(method, url, body); }
     catch (err) {
       if (err.status === 401 && !url.includes('/login')) showAuth();
+      // gemeinsamer Eintrag ohne Begründung: kurz nachfragen (ohne Begründung wird nicht gespeichert)
+      if (err.needReason && method !== 'GET') {
+        const reason = window.prompt('👥 Gemeinsamer Eintrag – bitte kurz begründen (Pflicht):', '');
+        if (reason && reason.trim()) return api(method, url, { ...(body || {}), reason: reason.trim() });
+        throw new Error('Nicht gespeichert – bei gemeinsamen Einträgen ist eine Begründung Pflicht.');
+      }
       throw err;
     }
   }
@@ -266,6 +272,7 @@ async function boot() {
   $('#hhName').textContent = state.me.household.name;
   $('#hello').textContent = `Hallo ${state.me.user.name}`;
   setupViewSwitch();
+  setupBell();
   // bestehende Konten: Hinweis einmal anzeigen; danach (oder sonst) einmal „Neu in dieser Version“
   if (noticeJustAccepted) { noticeJustAccepted = false; rememberNotice(); showNewsOnce({ skip: true }); }
   else if (!noticeSeen()) {
@@ -297,6 +304,129 @@ async function render() {
     if (state.tab === 'account') renderAccount();
   } catch (err) { toast(err.message); }
 }
+
+// ---------- 🔔 Neuigkeiten & Verlauf: wer hat wann was gemacht ----------
+let bellTimer = null;
+function setupBell() {
+  const on = !!window.Cloud?.enabled && typeof Cloud.activity === 'function';
+  $('#bellBtn').hidden = !on;
+  clearInterval(bellTimer);
+  if (!on) return;
+  lastBellId = null;
+  refreshBell(true);
+  bellTimer = setInterval(() => { if (document.visibilityState === 'visible' && !$('#app').hidden) refreshBell(); }, 120000);
+}
+let lastBellId = null; // zuletzt als Hinweis gezeigte Nachricht (beim Anmelden zurückgesetzt)
+async function refreshBell(first = false) {
+  let res;
+  try { res = await Cloud.activity(); } catch { return; } // Verlauf noch nicht eingerichtet
+  const n = res.unseen;
+  $('#bellCount').hidden = !n;
+  $('#bellCount').textContent = n > 9 ? '9+' : String(n);
+  try { if (n) navigator.setAppBadge?.(n); else navigator.clearAppBadge?.(); } catch { /* nicht unterstützt */ }
+  // neue Nachricht von den anderen: kurz anzeigen
+  const latest = n ? res.list.find((a) => !a.mine) : null;
+  if (latest && latest.id !== lastBellId) {
+    toast(first && n > 1 ? `🔔 ${n} Neuigkeiten – oben auf die Glocke tippen` : `🔔 ${latest.who} ${latest.text}`);
+    // die anderen haben etwas geändert: gemeinsamen Stand holen und neu anzeigen
+    if (!first) { try { await Cloud.refreshShared(); render(); } catch { /* später erneut */ } }
+  }
+  lastBellId = latest ? latest.id : lastBellId;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('#app').hidden && !$('#bellBtn').hidden) refreshBell(); });
+const fmtWhen = (iso) => {
+  const d = new Date(iso);
+  const today = new Date(); const y = new Date(); y.setDate(y.getDate() - 1);
+  const day = d.toDateString() === today.toDateString() ? 'heute' : d.toDateString() === y.toDateString() ? 'gestern' : d.toLocaleDateString('de-DE');
+  return `${day}, ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr`;
+};
+async function openActivityDialog({ item = '', title = '🔔 Neuigkeiten & Verlauf' } = {}) {
+  openDialog({
+    title,
+    html: `<p class="muted small" style="margin:0">${item ? 'Alles, was an diesem Eintrag gemacht wurde – mit Name und Uhrzeit.' : 'Was im Haushalt gemacht wurde – alle gemeinsamen Einträge und Budgets, mit Name, Uhrzeit und Begründung. Wird dauerhaft gespeichert und kann nicht geändert werden.'}</p>
+      <ul class="activity" data-activity><li class="muted">Lade …</li></ul>`,
+    onSave: async () => ({ toast: '' }),
+  });
+  $('#dlgForm button[type=submit]').hidden = true;
+  $('#dlgCancel').textContent = 'Schließen';
+  try {
+    const res = await Cloud.activity(item ? { item } : {});
+    const box = $('#dlgBody [data-activity]');
+    if (!box) return;
+    box.innerHTML = res.list.length ? res.list.map((a) => `<li class="${a.mine ? 'mine' : ''}">
+        <div><strong>${a.mine ? 'Du' : esc(a.who)}</strong> ${esc(a.mine ? a.text.replace(/^hat /, 'hast ') : a.text)}</div>
+        <div class="muted small">${fmtWhen(a.at)}</div></li>`).join('')
+      : '<li class="muted">Noch nichts passiert.</li>';
+    if (!item) {
+      await Cloud.markActivitySeen();
+      $('#bellCount').hidden = true;
+      try { navigator.clearAppBadge?.(); } catch { /* nicht unterstützt */ }
+    }
+  } catch (err) {
+    const box = $('#dlgBody [data-activity]');
+    if (box) box.innerHTML = `<li class="error">${esc(err.message)}</li>`;
+  }
+}
+$('#bellBtn').addEventListener('click', () => openActivityDialog());
+// ⓘ an gemeinsamen Einträgen: Verlauf nur für diesen Eintrag
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-info]');
+  if (!b) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openActivityDialog({ item: b.dataset.info, title: `ⓘ Verlauf: ${b.dataset.infoName || ''}` });
+}, true);
+// ---------- 👥 Gemeinsam: Schalter in jedem Formular, Markierung + ⓘ in jeder Liste ----------
+// Gemeinsame Einträge haben Nummern ab 1.000.000 (Cloud.SHARED_OFFSET) – die App ruft dieselben Adressen auf.
+const SHARED_OFF = 1000000;
+const canShare = () => !!window.Cloud?.enabled && !state.viewing && (state.me.members || []).length > 1;
+const infoKey = (type, item) => `${type}:${item.id - SHARED_OFF}`;
+// Markierung in der Liste: „👥 gemeinsam“ (zählt bei mir) oder „👥 zählt bei Jansu“, dazu ⓘ für den Verlauf
+function shareBadge(item, type, name) {
+  if (!item || !item.shared) return '';
+  return ` <span class="pill shared-pill">👥 ${item.foreign ? `zählt bei ${esc(item.owner)}` : 'gemeinsam'}</span>`
+    + ` <button type="button" class="info-btn" data-info="${infoKey(type, item)}" data-info-name="${esc(name)}" aria-label="Verlauf anzeigen">ⓘ</button>`;
+}
+// Schalter + Begründung im Formular (Begründung ist bei gemeinsamen Einträgen Pflicht)
+function shareField(item, type, name = '') {
+  const sh = !!item?.shared;
+  if (!canShare() && !sh) return '';
+  const toggle = canShare() && !item?.foreign ? `<input type="hidden" name="shared_field" value="1">
+      <label class="check"><input type="checkbox" name="shared" data-was-shared="${sh ? 1 : 0}" ${sh ? 'checked' : ''}> <span>👥 <strong>Gemeinsam</strong> – alle im Haushalt sehen es und dürfen ändern</span></label>` : '';
+  return `<div class="share-toggle" data-share-box>
+      ${toggle}
+      ${sh ? `<div class="hint">👥 Gemeinsamer Eintrag · zählt bei <strong>${esc(item.owner)}</strong>${item.foreign ? ` (nur ${esc(item.owner)} kann ihn wieder privat machen)` : ''}
+        · <button type="button" class="linkish" data-info="${infoKey(type, item)}" data-info-name="${esc(name)}">ⓘ Verlauf ansehen</button></div>`
+        : '<div class="hint" data-share-hint hidden>Zählt bei dir. Jede Änderung wird mit Name, Uhrzeit und Begründung im Verlauf (ⓘ) festgehalten.</div>'}
+      ${reasonInput(sh)}
+    </div>`;
+}
+const reasonInput = (on) => `<label data-reason ${on ? '' : 'hidden'}>✍️ Begründung <span class="muted">(Pflicht bei gemeinsamen Einträgen)</span>
+      <input name="reason" maxlength="200" ${on ? 'required' : ''} placeholder="z. B. Rate geändert, Betrag korrigiert"></label>`;
+// Teil-Einträge (Zahlung, Bewegung …) an einem gemeinsamen Eintrag: nur das Begründungsfeld
+const reasonField = (parent) => (parent?.shared ? `<div class="share-toggle">👥 <span class="muted small">Gemeinsamer Eintrag – wird mit deinem Namen im Verlauf festgehalten.</span>${reasonInput(true)}</div>` : '');
+document.addEventListener('change', (e) => {
+  if (e.target.name !== 'shared') return;
+  const box = e.target.closest('[data-share-box]');
+  const on = e.target.checked || e.target.dataset.wasShared === '1';
+  const r = $('[data-reason]', box);
+  r.hidden = !on;
+  $('input', r).required = on;
+  const hint = $('[data-share-hint]', box);
+  if (hint) hint.hidden = !e.target.checked;
+});
+// Schulden (früher eigene Sonderwege – jetzt wie alle anderen Bereiche)
+const debtBase = () => '/api';
+// passende Meldung nach dem Speichern (gemeinsam gemacht / wieder privat / gemeinsam geändert)
+function shareToast(item, d) {
+  const was = !!item?.shared, now = d.shared === 'on' || (was && !d.shared_field);
+  if (!was && now) return { toast: '👥 Jetzt gemeinsam – alle im Haushalt sehen es und dürfen ändern' };
+  if (was && !now) return { toast: '🔒 Wieder privat – nur noch bei dir' };
+  if (was) return { toast: '👥 Gespeichert – steht mit Begründung im Verlauf' };
+  return undefined;
+}
+const debtKey = (d) => String(d.id);
+const attType = (d, type) => type;
 
 // ---------- „−“: Eintrag löschen, immer mit Rückfrage ----------
 const delBtn = (url, name, extra = '') =>
@@ -395,12 +525,12 @@ async function renderPlan() {
   const [incomes, fixed] = await Promise.all([api('GET', `/api/incomes?month=${state.month}`), api('GET', `/api/fixed?month=${state.month}`)]);
 
   $('#incomeList').innerHTML = incomes.length ? incomes.map((i) => `
-    <li data-id="${i.id}">
-      <div class="main"><div class="title">${esc(i.name)}</div><div class="meta">${INTERVAL_LABEL[i.interval]}${endInfo(i)}</div></div>
+    <li data-id="${i.id}" class="${i.shared ? 'shared' : ''}">
+      <div class="main"><div class="title">${esc(i.name)}${shareBadge(i, 'incomes', i.name)}</div><div class="meta">${INTERVAL_LABEL[i.interval]}${endInfo(i)}</div></div>
       <div class="right num ${i.ended ? 'muted' : ''}">${fmt(i.amount)}${i.interval > 1 ? `<div class="meta">${fmt(i.amount / i.interval)} / Monat</div>` : ''}</div>
       ${delBtn(`/api/incomes/${i.id}`, i.name)}
     </li>`).join('') : '<li class="muted small">Noch kein Einkommen eingetragen.</li>';
-  $('#incomeTotal').textContent = fmt(incomes.filter((i) => !i.ended).reduce((s, i) => s + i.amount / i.interval, 0));
+  $('#incomeTotal').textContent = fmt(incomes.filter((i) => !i.ended && !i.foreign).reduce((s, i) => s + i.amount / i.interval, 0));
   $$('#incomeList li[data-id]').forEach((li) => li.addEventListener('click', () =>
     openIncomeDialog(incomes.find((i) => i.id === Number(li.dataset.id)))));
 
@@ -413,9 +543,9 @@ async function renderPlan() {
   $('#fixedList').innerHTML = fixed.length ? Object.entries(groups).map(([cat, items]) => `
     <div class="group-title">${esc(cat)}</div>
     <ul class="list">${items.map((f) => `
-      <li data-id="${f.id}">
+      <li data-id="${f.id}" class="${f.shared ? 'shared' : ''}">
         <div class="main">
-          <div class="title">${esc(f.name)} ${f.kind === 'budget' ? '<span class="pill budget">Budget</span>' : ''}</div>
+          <div class="title">${esc(f.name)} ${f.kind === 'budget' ? '<span class="pill budget">Budget</span>' : ''}${shareBadge(f, 'fixed', f.name)}</div>
           <div class="meta">${fmt(f.amount)} ${INTERVAL_LABEL[f.interval]}${f.share < 100 ? ` · dein Anteil ${f.share.toLocaleString('de-DE')} %` : ''}${endInfo(f)}</div>
           ${f.dueMode && f.nextDue ? `<div class="meta">📅 nächste Fälligkeit ${fmtDate(f.nextDue)}</div>` : ''}
           ${!f.dueMode && f.interval > 1 && f.kind !== 'budget' ? '<div class="meta">auf die Monate verteilt</div>' : ''}
@@ -424,8 +554,9 @@ async function renderPlan() {
         ${delBtn(`/api/fixed/${f.id}`, f.name)}
       </li>`).join('')}
     </ul>`).join('') : '<p class="muted small empty">Noch keine Fixkosten eingetragen.</p>';
-  const fixSum = fixed.filter((f) => f.kind !== 'budget').reduce((s, f) => s + monthly(f), 0);
-  const budSum = fixed.filter((f) => f.kind === 'budget').reduce((s, f) => s + monthly(f), 0);
+  // gemeinsame Einträge, die bei jemand anderem zählen („zählt bei …“), gehören nicht in deine Summe
+  const fixSum = fixed.filter((f) => f.kind !== 'budget' && !f.foreign).reduce((s, f) => s + monthly(f), 0);
+  const budSum = fixed.filter((f) => f.kind === 'budget' && !f.foreign).reduce((s, f) => s + monthly(f), 0);
   $('#fixedTotal').innerHTML = budSum
     ? `${fmt(fixSum + budSum)}<div class="meta" style="font-weight:400">${fmt(fixSum)} fix + ${fmt(budSum)} Budgets</div>`
     : fmt(fixSum);
@@ -583,8 +714,8 @@ function openPotDialog(pot) {
 // ---------- Variable Ausgaben ----------
 async function renderEntries() {
   const entries = await api('GET', `/api/entries?month=${state.month}`);
-  const out = entries.filter((e) => e.kind === 'mehr').reduce((s, e) => s + e.amount, 0);
-  const inc = entries.filter((e) => e.kind === 'weniger').reduce((s, e) => s + e.amount, 0);
+  const out = entries.filter((e) => e.kind === 'mehr' && !e.foreign).reduce((s, e) => s + e.amount, 0);
+  const inc = entries.filter((e) => e.kind === 'weniger' && !e.foreign).reduce((s, e) => s + e.amount, 0);
   $('#entrySummary').innerHTML = entries.length ? `<div class="summary-row">
       <div><small>Ausgegeben</small><strong class="neg">${fmt(out)}</strong></div>
       ${inc ? `<div><small>Einnahmen / Erstattungen</small><strong class="pos">${fmt(inc)}</strong></div>` : ''}
@@ -592,9 +723,9 @@ async function renderEntries() {
     </div>` : '';
   $('#entryEmpty').hidden = entries.length > 0;
   $('#entryList').innerHTML = entries.map((e) => `
-    <li data-id="${e.id}">
+    <li data-id="${e.id}" class="${e.shared ? 'shared' : ''}">
       <div class="main">
-        <div class="title">${e.shop ? `<span class="shop-tag">${esc(e.shop)}</span>${e.note ? ' · ' : ''}` : ''}${esc(e.note || (e.shop ? '' : e.category))}</div>
+        <div class="title">${e.shop ? `<span class="shop-tag">${esc(e.shop)}</span>${e.note ? ' · ' : ''}` : ''}${esc(e.note || (e.shop ? '' : e.category))}${shareBadge(e, 'entries', e.shop || e.note || e.category)}</div>
         <div class="meta">${new Date(e.date + 'T00:00').toLocaleDateString('de-DE')} · ${esc(e.category)}${e.files ? ` · <span class="clip">📎 ${e.files}</span>` : ''}</div>
       </div>
       <div class="right">
@@ -984,9 +1115,17 @@ dlg.addEventListener('close', () => { if (attChanged) { attChanged = false; rend
 $('#dlgForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   try {
-    const res = await dlgHandlers.onSave(Object.fromEntries(new FormData(e.target)));
+    const data = Object.fromEntries(new FormData(e.target));
+    // Zustand des 👥-Schalters vor dem Speichern merken (für die Meldung)
+    const box = $('#dlgBody [data-share-box]');
+    const cb = box && $('[name=shared]', box);
+    const was = cb ? cb.dataset.wasShared === '1' : !!(box && $('[data-reason]:not([hidden])', box));
+    const res = await dlgHandlers.onSave(data);
     dlg.close(); render();
-    toast(res?.toast || 'Gespeichert ✓');
+    const now = cb ? cb.checked : was;
+    const shareMsg = !box ? null : !was && now ? '👥 Jetzt gemeinsam – alle im Haushalt sehen es und dürfen ändern'
+      : was && !now ? '🔒 Wieder privat – nur noch bei dir' : was ? '👥 Gespeichert – steht mit Begründung im Verlauf' : null;
+    toast(res?.toast || shareMsg || 'Gespeichert ✓');
   } catch (err) { $('#dlgError').textContent = err.message; }
 });
 $('#dlgDelete').addEventListener('click', async () => {
@@ -1046,10 +1185,11 @@ function openIncomeDialog(item) {
   openDialog({
     title: item ? 'Einkommen bearbeiten' : 'Einkommen hinzufügen',
     html: `
+      ${shareField(item, 'incomes', item?.name)}
       <label>Bezeichnung <input name="name" required maxlength="120" value="${esc(item?.name)}" placeholder="z. B. Gehalt netto, Kindergeld"></label>
       <div class="row2">${amountInput(item?.amount)}${intervalSelect(item?.interval)}</div>
       ${endMonthInput(item?.end_month)}`,
-    onSave: (d) => item ? api('PUT', `/api/incomes/${item.id}`, d) : api('POST', '/api/incomes', d),
+    onSave: (d) => (item ? api('PUT', `/api/incomes/${item.id}`, d) : api('POST', '/api/incomes', d)).then(() => shareToast(item, d)),
     onDelete: item && (() => api('DELETE', `/api/incomes/${item.id}`)),
   });
 }
@@ -1061,6 +1201,7 @@ function openFixedDialog(item) {
   openDialog({
     title: item ? 'Bearbeiten' : 'Fixkosten / Budget hinzufügen',
     html: `
+      ${shareField(item, 'fixed', item?.name)}
       <fieldset>
         <legend>Art</legend>
         <label class="radio"><input type="radio" name="kind" value="fix" ${kind === 'fix' ? 'checked' : ''}> Fixkosten – feste Beträge (monatlich, vierteljährlich, halbjährlich, jährlich)</label>
@@ -1132,6 +1273,7 @@ function openEntryDialog(item = {}) {
   openDialog({
     title: isEdit ? 'Eintrag bearbeiten' : (kind === 'mehr' ? 'Neue Ausgabe' : 'Einnahme / Erstattung'),
     html: `
+      ${shareField(item, 'entries', item.shop || item.note || '')}
       ${isEdit ? '' : `<div class="scan-box">
         <div class="scan-row">
           <label class="btn scan-btn">📷 Kassenbon fotografieren<input type="file" accept="image/*" capture="environment" data-scan hidden></label>
@@ -1551,9 +1693,9 @@ async function renderLists() {
       d.due_date && !d.done ? `fällig ${fmtDate(d.due_date)}` : '',
       d.in_budget && !d.done ? 'zählt bei Fixkosten' : '',
     ].filter(Boolean).join(' · ');
-    return `<li data-id="${d.id}">
+    return `<li data-id="${d.id}" class="${d.shared ? 'shared' : ''}">
       <div class="grow">
-        <div class="title">${esc(d.person)}${d.title ? ` <span class="muted">– ${esc(d.title)}</span>` : ''}</div>
+        <div class="title">${esc(d.person)}${d.title ? ` <span class="muted">– ${esc(d.title)}</span>` : ''}${shareBadge(d, 'debts', d.person)}</div>
         <div class="meta">${d.done ? 'vollständig ' + (isDebt ? 'zurückgezahlt' : 'erhalten') : `offen <strong class="num">${fmt(d.remaining)}</strong> von ${fmt(d.total)}`}</div>
         ${d.increased > 0 ? `<div class="meta">${fmt(d.amount)} + ${fmt(d.increased)} ${isDebt ? 'nachträglich geliehen' : 'nachträglich verliehen'}</div>` : ''}
         ${meta ? `<div class="meta">${meta}</div>` : ''}
@@ -1564,7 +1706,7 @@ async function renderLists() {
         ${d.done ? '<span class="pill done">erledigt ✓</span>' : ''}
         <button type="button" class="btn small" data-pay="${d.id}">± Eintragen</button>
       </div>
-      ${delBtn(`/api/debts/${d.id}`, d.person + (d.title ? ' – ' + d.title : ''), 'Alle Teilzahlungen und Belege dazu werden auch gelöscht.')}
+      ${delBtn(`${debtBase(d)}/debts/${d.id}`, d.person + (d.title ? ' – ' + d.title : ''), d.shared ? 'Gemeinsamer Eintrag – er wird für alle im Haushalt gelöscht, mit allen Teilzahlungen und Belegen.' : 'Alle Teilzahlungen und Belege dazu werden auch gelöscht.')}
     </li>`;
   }).join('');
   $$('#listBody li[data-id]').forEach((li) => li.addEventListener('click', (e) => {
@@ -1577,10 +1719,12 @@ function openDebtDialog(item) {
   const isEdit = !!item.id;
   const isDebt = item.direction !== 'forderung';
   const v = (k) => item[k] ?? '';
+  const base = debtBase(item);
   openDialog({
     title: isEdit ? (isDebt ? 'Schuld bearbeiten' : 'Forderung bearbeiten') : (isDebt ? 'Neue Schuld' : 'Neue Forderung'),
     html: `
       <input type="hidden" name="direction" value="${isDebt ? 'schuld' : 'forderung'}">
+      ${shareField(item, 'debts', item.person)}
       <label>${isDebt ? 'Bei wem? (Bank, Person …)' : 'Wer schuldet dir Geld?'}
         <input name="person" required maxlength="120" value="${esc(v('person'))}" placeholder="${isDebt ? 'z. B. Sparkasse, Bruder' : 'z. B. Mehmet'}"></label>
       <label>Wofür? <input name="title" maxlength="120" value="${esc(v('title'))}" placeholder="${isDebt ? 'z. B. Autokredit, Handy-Raten' : 'z. B. für Umzug geliehen'}"></label>
@@ -1593,32 +1737,37 @@ function openDebtDialog(item) {
         <label>${isDebt ? 'Zurückzahlen bis' : 'Zurück bis'} <input type="date" name="due_date" value="${esc(v('due_date'))}"></label>
       </div>
       <button type="button" class="btn small" data-calc-rate>🧮 Rate ausrechnen (Betrag bis zum Datum verteilen)</button>
-      <label class="check"><input type="checkbox" name="auto_pay" ${item.auto_pay ? 'checked' : ''}> 🔁 Rate jeden Monat automatisch abziehen</label>
-      <div class="hint">${isDebt
+      <label class="check" data-private-only><input type="checkbox" name="auto_pay" ${item.auto_pay ? 'checked' : ''}> 🔁 Rate jeden Monat automatisch abziehen</label>
+      <div class="hint" data-private-only>${isDebt
         ? 'Ab „Seit / ab wann“ wird die Rate jeden Monat von der Schuld abgezogen und zählt bei deinen Fixkosten – bis „Zurückzahlen bis“ oder bis alles bezahlt ist. Sonderzahlungen trägst du mit „± Eintragen“ ein.'
         : 'Ab „Seit / ab wann“ wird die Rate jeden Monat als zurückbekommen gezählt (als Einnahme) – bis „Zurück bis“ oder bis alles zurück ist.'}</div>
+      <div class="hint" data-shared-only hidden>👥 Bei gemeinsamen Einträgen wird nichts automatisch abgezogen – wer bezahlt, trägt es mit „± Eintragen“ ein (auf Wunsch auch in seinem eigenen Monat).</div>
       ${isDebt ? `<label class="check" data-in-budget><input type="checkbox" name="in_budget" ${item.in_budget ? 'checked' : ''}> Monatliche Rate bei Fixkosten mitrechnen (ohne automatisch abzuziehen)</label>
       <div class="hint" data-in-budget>Nur anhaken, wenn du die Rate nicht schon unter „Kosten → Fixkosten“ eingetragen hast.</div>` : ''}
       <label>Notiz <input name="note" maxlength="300" value="${esc(v('note'))}"></label>
       ${!isEdit ? `<label class="check"><input type="checkbox" name="book">
         ${isDebt ? 'Ich habe das Geld bekommen – als Einnahme buchen' : 'Das Geld ist von mir weggegangen – als Ausgabe buchen'}</label>
         <div class="hint">${isDebt ? 'Z. B. Bargeld vom Bruder. Nicht anhaken bei Krediten, die direkt an den Händler gingen (Auto, Handy).' : 'Dann siehst du in deiner Monatsrechnung, dass das Geld gerade fehlt – kommt es zurück, wird es wieder gutgeschrieben.'}</div>` : ''}
-      ${isEdit ? attWidget('debt', item.id, isDebt ? 'Belege zur Schuld (z. B. Vertrag)' : 'Belege (z. B. Schuldschein)') : filePicker('Belege (optional, z. B. Vertrag)')}
+      ${isEdit ? attWidget(attType(item, 'debt'), item.id, isDebt ? 'Belege zur Schuld (z. B. Vertrag)' : 'Belege (z. B. Schuldschein)') : filePicker('Belege (optional, z. B. Vertrag)')}
       ${isEdit && item.payments.length ? `<div class="subhead">Verlauf · jetzt offen ${fmt(item.remaining)}</div>
         <ul class="history">
           <li><span>${item.start_date ? fmtDate(item.start_date) + ' · ' : ''}Anfangsbetrag</span><span class="num">${fmt(item.amount)}</span></li>
           ${item.payments.slice().reverse().map((p) => `<li>
           <span>${fmtDate(p.date)} · ${p.type === 'erhoehung' ? (isDebt ? 'mehr geliehen' : 'mehr verliehen') : (isDebt ? 'zurückgezahlt' : 'zurückbekommen')}${p.note ? ' · ' + esc(p.note) : ''}${p.entry_id ? ' · <span class="muted">gebucht</span>' : ''}</span>
           <span class="num ${p.type === 'erhoehung' ? '' : 'pos'}">${p.type === 'erhoehung' ? '+' : '−'}${fmt(p.amount)} <button type="button" class="x-btn" data-del-payment="${p.id}" aria-label="Eintrag löschen">×</button></span>
-          ${attWidget('debt_payment', p.id, '', true)}
+          ${attWidget(attType(item, 'debt_payment'), p.id, '', true)}
         </li>`).join('')}</ul>` : ''}`,
     onOpen: (body) => {
       // „automatisch abziehen“ ersetzt „bei Fixkosten mitrechnen“
       const syncAuto = () => {
-        const auto = $('[name=auto_pay]', body).checked;
-        $$('[data-in-budget]', body).forEach((el) => { el.hidden = auto; });
+        const shared = $('[name=shared]', body)?.checked ?? !!item.shared;
+        const auto = $('[name=auto_pay]', body).checked && !shared;
+        $$('[data-private-only]', body).forEach((el) => { el.hidden = shared; });
+        $$('[data-shared-only]', body).forEach((el) => { el.hidden = !shared; });
+        $$('[data-in-budget]', body).forEach((el) => { el.hidden = auto || shared; });
       };
       $('[name=auto_pay]', body).addEventListener('change', syncAuto);
+      $('[name=shared]', body)?.addEventListener('change', syncAuto);
       syncAuto();
       body.addEventListener('click', async (e) => {
         if (e.target.closest('[data-calc-rate]')) {
@@ -1635,17 +1784,18 @@ function openDebtDialog(item) {
         }
         const btn = e.target.closest('[data-del-payment]');
         if (!btn || !confirm('Diesen Eintrag löschen?')) return;
-        await api('DELETE', `/api/payments/${btn.dataset.delPayment}`);
+        await api('DELETE', `${base}/payments/${btn.dataset.delPayment}`);
         btn.closest('li').remove();
         render();
       });
     },
     onSave: async (d) => {
-      if (isEdit) return api('PUT', `/api/debts/${item.id}`, d);
-      const { id } = await api('POST', '/api/debts', d);
+      if (isEdit) return api('PUT', `${base}/debts/${item.id}`, d).then(() => shareToast(item, d));
+      const { id } = await api('POST', `${base}/debts`, d);
       await uploadPending('debt', id);
+      return shareToast(item, d);
     },
-    onDelete: isEdit && (() => api('DELETE', `/api/debts/${item.id}`)),
+    onDelete: isEdit && (() => api('DELETE', `${base}/debts/${item.id}`)),
   });
 }
 
@@ -1661,11 +1811,12 @@ function openPaymentDialog(debt, choices = null) {
   openDialog({
     title: choices ? 'Zahlung eintragen' : `${debt.person}${debt.title ? ' – ' + debt.title : ''}`,
     html: `
+      ${reasonField(debt)}
       ${choices ? `<label>Wofür? <select name="debt_pick">${['schuld', 'forderung'].map((dir) => {
         const list = choices.filter((c) => c.direction === dir);
-        return list.length ? `<optgroup label="${dir === 'schuld' ? 'Meine Schulden' : 'Bekomme ich zurück'}">${list.map((c) => `<option value="${c.id}" ${c.id === debt.id ? 'selected' : ''}>${esc(c.person)}${c.title ? ' – ' + esc(c.title) : ''} (offen ${fmt(c.remaining)})</option>`).join('')}</optgroup>` : '';
+        return list.length ? `<optgroup label="${dir === 'schuld' ? 'Schulden' : 'Bekomme ich zurück'}">${list.map((c) => `<option value="${debtKey(c)}" ${debtKey(c) === debtKey(debt) ? 'selected' : ''}>${c.shared ? '👥 ' : ''}${esc(c.person)}${c.title ? ' – ' + esc(c.title) : ''} (offen ${fmt(c.remaining)})</option>`).join('')}</optgroup>` : '';
       }).join('')}</select></label>` : ''}
-      <p class="muted small" style="margin:0">Aktuell offen: <strong>${fmt(debt.remaining)}</strong></p>
+      <p class="muted small" style="margin:0">Aktuell offen: <strong>${fmt(debt.remaining)}</strong>${debt.shared ? ' · 👥 gemeinsam – gilt für alle im Haushalt, dein Name wird dazugeschrieben' : ''}</p>
       <fieldset>
         <legend>Was ist passiert?</legend>
         <label class="radio"><input type="radio" name="type" value="zahlung" checked> ${L.zahlung} <span class="muted small">(${L.zahlungHint})</span></label>
@@ -1683,7 +1834,7 @@ function openPaymentDialog(debt, choices = null) {
     onOpen: (body) => {
       // andere Schuld/Forderung gewählt: Formular für diese neu öffnen (Betrag und Datum bleiben)
       $('[name=debt_pick]', body)?.addEventListener('change', (e) => {
-        const next = choices.find((c) => c.id === Number(e.target.value));
+        const next = choices.find((c) => debtKey(c) === e.target.value);
         const keep = { amount: $('[name=amount]', body).value, date: $('[name=date]', body).value };
         dlg.close();
         openPaymentDialog(next, choices);
@@ -1704,8 +1855,9 @@ function openPaymentDialog(debt, choices = null) {
       update();
     },
     onSave: async (d) => {
-      const { id } = await api('POST', `/api/debts/${debt.id}/payments`, d);
-      await uploadPending('debt_payment', id);
+      const { id } = await api('POST', `${debtBase(debt)}/debts/${debt.id}/payments`, d);
+      await uploadPending(attType(debt, 'debt_payment'), id);
+      if (debt.shared) return { toast: '👥 Eingetragen – die anderen sehen es jetzt' };
     },
   });
 }
@@ -1725,10 +1877,10 @@ async function renderBirthdays() {
     const g = b.gift;
     const giftText = g && g.idea ? esc(g.idea) : 'Noch kein Geschenk geplant';
     const money = g ? (g.price ? fmt(g.price) : g.budget ? `Budget ${fmt(g.budget)}` : '') : '';
-    return `<li data-id="${b.id}">
+    return `<li data-id="${b.id}" class="${b.shared ? 'shared' : ''}">
       <div class="date-badge ${b.daysUntil <= 14 ? 'soon' : ''}"><b>${d.getDate()}</b><small>${d.toLocaleDateString('de-DE', { month: 'short' })}</small></div>
       <div class="grow">
-        <div class="title">${esc(b.name)}</div>
+        <div class="title">${esc(b.name)}${shareBadge(b, 'birthdays', b.name)}</div>
         <div class="meta">${b.turns ? `wird ${b.turns} · ` : ''}${inDays(b.daysUntil)}</div>
         <div class="meta">🎁 ${giftText}${money ? ' · ' + money : ''}</div>
       </div>
@@ -1750,6 +1902,7 @@ function openBirthdayDialog(item) {
   openDialog({
     title: isEdit ? item.name : 'Geburtstag hinzufügen',
     html: `
+      ${shareField(item, 'birthdays', item?.name)}
       <label>Name <input name="name" required maxlength="120" value="${esc(item?.name)}" placeholder="z. B. Mama, Emre"></label>
       <div class="row3">
         <label>Tag <input name="day" inputmode="numeric" required value="${item?.day ?? ''}" placeholder="TT"></label>
@@ -1811,10 +1964,10 @@ async function renderZakat() {
     const pct = y.due > 0 ? Math.min(100, (y.paid / y.due) * 100) : 0;
     const extra = [y.fitre ? `Fitre ${fmt(y.fitre)}` : '', y.sadaka ? `Sadaka ${fmt(y.sadaka)}` : ''].filter(Boolean).join(' · ');
     const files = y.payments.reduce((n, p) => n + p.files, 0);
-    return `<li data-id="${y.id}">
+    return `<li data-id="${y.id}" class="${y.shared ? 'shared' : ''}">
       <div class="date-badge year"><b>${esc(y.label)}</b></div>
       <div class="grow">
-        <div class="title">Zekât ${esc(y.label)}</div>
+        <div class="title">Zekât ${esc(y.label)}${shareBadge(y, 'zakat/years', 'Zekât ' + y.label)}</div>
         <div class="meta">${y.due > 0 ? `gegeben <strong class="num">${fmt(y.paid)}</strong> von ${fmt(y.due)}` : `gegeben ${fmt(y.paid)} · Betrag noch nicht festgelegt`}</div>
         <div class="meta">${y.done ? 'vollständig gegeben' : y.due > 0 ? `noch offen <strong class="num neg">${fmt(y.remaining)}</strong>` : ''}${y.due_date && !y.done ? ` · bis ${fmtDate(y.due_date)}` : ''}</div>
         ${extra || files ? `<div class="meta">${extra}${extra && files ? ' · ' : ''}${files ? `📎 ${files} Beleg${files === 1 ? '' : 'e'}` : ''}</div>` : ''}
@@ -1852,6 +2005,7 @@ function openZakatYearDialog(item, { autofill = false } = {}) {
   openDialog({
     title: isEdit ? `Zekât ${item.label}` : 'Neues Zekât-Jahr',
     html: `
+      ${shareField(item, 'zakat/years', item ? 'Zekât ' + item.label : '')}
       <div class="row2">
         <label>Jahr <input name="label" required maxlength="40" value="${esc(item?.label ?? new Date().getFullYear())}" placeholder="z. B. 2026 oder 1447"></label>
         <label>Zu geben bis <input type="date" name="due_date" value="${esc(item?.due_date ?? '')}"></label>
@@ -1925,6 +2079,7 @@ function openZakatPaymentDialog(year) {
   openDialog({
     title: `Zahlung – Zekât ${year.label}`,
     html: `
+      ${reasonField(year)}
       ${year.due > 0 ? `<p class="muted small" style="margin:0">Noch offen: <strong>${fmt(Math.max(0, year.remaining))}</strong></p>` : ''}
       <fieldset>
         <legend>Art</legend>
@@ -2146,9 +2301,9 @@ async function renderAssets() {
   const groups = a.byType.map((t) => `
     <li class="group-head"><span>${ASSET_ICON[t.type]} ${esc(t.label)}</span><span class="num">${t.grams != null ? fmtG(t.grams) + ' · ' : ''}${fmt(t.value)}</span></li>
     ${a.assets.filter((x) => x.type === t.type).map((x) => `
-      <li data-id="${x.id}">
+      <li data-id="${x.id}" class="${x.shared ? 'shared' : ''}">
         <div class="grow">
-          <div class="title">${esc(x.name)}</div>
+          <div class="title">${esc(x.name)}${shareBadge(x, 'assets', x.name)}</div>
           <div class="meta">${x.unit === 'g' ? `${fmtG(x.amount)} · ${purityLabel(x.type, x.purity ?? 1)}` : ''}${x.unit === 'g' ? ' · ' : ''}${x.zakat ? 'zählt für Zekât' : 'keine Zekât'}${x.files ? ` · <span class="clip">📎 ${x.files}</span>` : ''}</div>
           ${x.note ? `<div class="meta">${esc(x.note)}</div>` : ''}
         </div>
@@ -2196,6 +2351,7 @@ function openAssetDialog(item) {
   openDialog({
     title: isEdit ? item.name : 'Vermögen hinzufügen',
     html: `
+      ${shareField(item, 'assets', item?.name)}
       <label>Art <select name="type">${Object.entries(types).map(([k, t]) =>
         `<option value="${k}" ${k === type ? 'selected' : ''}>${ASSET_ICON[k]} ${t.label}</option>`).join('')}</select></label>
       <label>Bezeichnung <input name="name" required maxlength="120" value="${esc(item?.name ?? '')}" placeholder="z. B. Sparkasse Tagesgeld, Goldarmreifen"></label>
@@ -2249,6 +2405,7 @@ function openAssetMoveDialog(asset) {
   openDialog({
     title: `${ASSET_ICON[asset.type]} ${asset.name}`,
     html: `
+      ${reasonField(asset)}
       <p class="muted small" style="margin:0">Aktuell: <strong>${show(asset.amount)}</strong>${g && asset.value != null ? ` = ${fmt(asset.value)}` : ''}</p>
       <fieldset>
         <legend>Was ist passiert?</legend>

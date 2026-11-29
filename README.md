@@ -23,6 +23,17 @@ Eine kleine Web-App für zwei (oder mehr) Personen in einem Haushalt:
   iPhone-Tastatur (oder „Jetzt sprechen“, wo der Browser Spracherkennung hat). Der Satz wird **auf dem Gerät** verstanden
   (`parseCommand` in `public/receipt.js`, keine KI-Cloud, kostenlos); vor dem Speichern zeigt die App, was sie verstanden hat
   und wohin es geht (Budget oder eigene Kategorie) – man bestätigt oder ändert. Bestätigte Zuordnungen werden gelernt.
+- **👥 Gemeinsam – bei jeder Sache** – in jedem Formular (Einkommen, Fixkosten/Budgets, Ausgaben, Schulden & Forderungen,
+  Geburtstage, Zekât, Vermögen) gibt es den Schalter „👥 Gemeinsam“. Gemeinsame Einträge liegen in der Haushalts-Datenbank
+  (`household_data`), alle im Haushalt sehen sie und dürfen ändern – ändert die eine Person etwas, ändert es sich bei allen.
+  Jeder gemeinsame Eintrag **zählt bei einer Person** (der, die ihn gemeinsam gemacht hat); die anderen sehen „👥 zählt bei …“.
+  **Jede Änderung braucht eine Begründung** (sonst wird nicht gespeichert) und landet mit Name, Uhrzeit, „vorher → nachher“
+  im Verlauf. Haken wieder raus (nur die Person, bei der er zählt) = wieder privat. Technisch bekommen gemeinsame Einträge
+  Nummern ab 1.000.000; `public/cloud.js` leitet sie in die Haushalts-Datenbank um und rechnet die eigenen Monatswerte
+  aus „eigene Daten + gemeinsame, die bei mir zählen“. Belege bleiben im Ordner der Person, der Haushalt darf sie sehen (`shared_files`).
+- **🔔 Neuigkeiten & Verlauf** – wer hat wann was gemacht: gemeinsame Budgets, gemeinsame Schulden und Änderungen bei
+  anderen werden dauerhaft in `activity` gespeichert (nicht änderbar). Die Glocke oben zeigt neue Einträge der anderen
+  (am iPhone auch als Zahl am App-Symbol), ⓘ am Eintrag zeigt nur dessen Verlauf.
 - **Freigabe in drei Stufen** – unter ⚙ entscheidet jede Person selbst über ihre Einträge und Belege: 🔒 privat,
   👀 nur ansehen oder ✏️ ansehen und ändern. Oben unter dem Namen umschalten; beim Bearbeiten zeigt ein blauer Hinweis,
   wessen Daten man gerade ändert. Zurücknehmen gilt sofort (die Datenbank prüft die Erlaubnis selbst, `share_edit`).

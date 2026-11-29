@@ -432,3 +432,76 @@ revoke all on function public.set_share(text) from public, anon;
 revoke all on function public.shares_edit_with_me(text) from public, anon;
 grant execute on function public.set_share(text) to authenticated;
 grant execute on function public.shares_edit_with_me(text) to authenticated;
+
+-- ---------- Gemeinsame Einträge (z. B. gemeinsame Schulden): gehören dem Haushalt, alle dürfen ändern ----------
+-- household_data: eine SQLite-Datenbank pro Haushalt (wie user_data, aber für alle im Haushalt les- und änderbar)
+create table if not exists public.household_data (
+  household_id uuid primary key references public.households (id) on delete cascade,
+  data text not null,
+  version integer not null default 1,
+  updated_at timestamptz not null default now()
+);
+alter table public.household_data enable row level security;
+revoke all on public.household_data from anon;
+grant select, insert, update on public.household_data to authenticated;
+drop policy if exists "household_data_select" on public.household_data;
+drop policy if exists "household_data_insert" on public.household_data;
+drop policy if exists "household_data_update" on public.household_data;
+create policy "household_data_select" on public.household_data for select to authenticated
+  using (household_id = public.my_household());
+create policy "household_data_insert" on public.household_data for insert to authenticated
+  with check (household_id = public.my_household());
+create policy "household_data_update" on public.household_data for update to authenticated
+  using (household_id = public.my_household()) with check (household_id = public.my_household());
+
+-- Belege gemeinsamer Einträge: bleiben im Ordner der Person, die sie hochgeladen hat, der Haushalt darf sie ansehen/löschen
+create table if not exists public.shared_files (
+  path text primary key,
+  household_id uuid not null default public.my_household() references public.households (id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+alter table public.shared_files enable row level security;
+revoke all on public.shared_files from anon;
+grant select, insert on public.shared_files to authenticated;
+drop policy if exists "shared_files_select" on public.shared_files;
+drop policy if exists "shared_files_insert" on public.shared_files;
+create policy "shared_files_select" on public.shared_files for select to authenticated
+  using (household_id = public.my_household());
+-- nur eigene Dateien (eigener Ordner) für den eigenen Haushalt freigeben
+create policy "shared_files_insert" on public.shared_files for insert to authenticated
+  with check (household_id = public.my_household() and split_part(path, '/', 1) = auth.uid()::text);
+drop policy if exists "belege_select_shared_files" on storage.objects;
+drop policy if exists "belege_delete_shared_files" on storage.objects;
+create policy "belege_select_shared_files" on storage.objects for select to authenticated using (
+  bucket_id = 'belege' and exists (select 1 from public.shared_files f where f.path = name and f.household_id = public.my_household()));
+create policy "belege_delete_shared_files" on storage.objects for delete to authenticated using (
+  bucket_id = 'belege' and exists (select 1 from public.shared_files f where f.path = name and f.household_id = public.my_household()));
+
+-- ---------- Verlauf: wer hat wann was gemacht (bleibt dokumentiert, kann nicht geändert oder gelöscht werden) ----------
+create table if not exists public.activity (
+  id uuid primary key default gen_random_uuid(),
+  household_id uuid not null default public.my_household() references public.households (id) on delete cascade,
+  user_id uuid default auth.uid() references auth.users (id) on delete set null,
+  item text not null default '' check (char_length(item) <= 80),   -- z. B. 'debt:5' oder 'pot:<uuid>' für das ⓘ am Eintrag
+  text text not null check (char_length(text) between 1 and 300),
+  at timestamptz not null default now()
+);
+create index if not exists activity_household_at_idx on public.activity (household_id, at desc);
+alter table public.activity enable row level security;
+revoke all on public.activity from anon;
+grant select, insert on public.activity to authenticated;
+drop policy if exists "activity_select" on public.activity;
+drop policy if exists "activity_insert" on public.activity;
+create policy "activity_select" on public.activity for select to authenticated
+  using (household_id = public.my_household());
+create policy "activity_insert" on public.activity for insert to authenticated
+  with check (household_id = public.my_household() and user_id = auth.uid());
+
+-- bis wann hat jemand die Neuigkeiten gelesen (für die 🔔-Zahl)
+alter table public.members add column if not exists activity_seen_at timestamptz not null default now();
+create or replace function public.mark_activity_seen()
+returns void language sql volatile security definer set search_path = public as $$
+  update public.members set activity_seen_at = now() where user_id = auth.uid()
+$$;
+revoke all on function public.mark_activity_seen() from public, anon;
+grant execute on function public.mark_activity_seen() to authenticated;

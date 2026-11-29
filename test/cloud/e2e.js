@@ -648,6 +648,154 @@ ${dd}      17:12
   await fatih.click('.topnav [data-tab=overview]');
   await frau.click('.topnav [data-tab=overview]');
 
+  // ---------- 6h. 👥 Gemeinsam – bei jeder Sache: Schalter, „zählt bei“, Pflicht-Begründung, Verlauf, 🔔 ----------
+  const OFF = 1000000;
+  const sumFix = async (page) => (await api(page, 'GET', `/api/summary?month=${curYm}`)).fixedTotal;
+  await api(fatih, 'POST', '/api/fixed', { name: 'Miete gemeinsam', category: 'Haus & Wohnen', amount: '1200', interval: 1, share: 100 });
+  const fixBefore = await sumFix(fatih);
+  const frauFixBefore = await sumFix(frau);
+  // Fatih schaltet bei den Fixkosten „👥 Gemeinsam“ ein
+  await fatih.evaluate((m) => { state.month = m; state.kosten = 'fix'; switchTab('kosten'); }, curYm);
+  const mieteOwn = (await api(fatih, 'GET', `/api/fixed?month=${curYm}`)).find((f) => f.name === 'Miete gemeinsam');
+  await fatih.click(`#fixedList li[data-id="${mieteOwn.id}"] .title`);
+  await fatih.waitForSelector('#dlg[open] [name=shared]');
+  assert.equal(await fatih.isVisible('#dlgBody [name=reason]'), false, 'Begründung erst beim Einschalten');
+  await fatih.check('#dlgBody [name=shared]');
+  assert.equal(await fatih.isVisible('#dlgBody [name=reason]'), true);
+  await fatih.fill('#dlgBody [name=reason]', 'Miete zahlen wir zusammen');
+  await fatih.evaluate(() => document.querySelector('#dlgBody [data-share-box]').scrollIntoView({ block: 'center' }));
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-34-schalter-gemeinsam.png');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.waitForFunction(() => document.querySelector('#toast').textContent.includes('Jetzt gemeinsam'));
+  const miete = (await api(fatih, 'GET', `/api/fixed?month=${curYm}`)).find((f) => f.name === 'Miete gemeinsam');
+  assert.ok(miete.id >= OFF && miete.shared && !miete.foreign && miete.owner === 'Fatih', JSON.stringify(miete));
+  assert.equal(await sumFix(fatih), fixBefore, 'zählt weiter bei Fatih');
+  await fatih.waitForSelector(`#fixedList li[data-id="${miete.id}"] .shared-pill`);
+  // die Partnerin sieht die Miete („zählt bei Fatih“), bei ihr wird nichts abgezogen
+  await frau.reload();
+  await frau.waitForSelector('#app:not([hidden])');
+  const frauMiete = (await api(frau, 'GET', `/api/fixed?month=${curYm}`)).find((f) => f.name === 'Miete gemeinsam');
+  assert.ok(frauMiete && frauMiete.foreign && frauMiete.owner === 'Fatih' && frauMiete.id === miete.id, JSON.stringify(frauMiete));
+  assert.equal(await sumFix(frau), frauFixBefore, 'bei ihr nicht abgezogen');
+  // sie ändert den Betrag – ohne Begründung geht es nicht
+  await frau.evaluate((m) => { state.month = m; state.kosten = 'fix'; switchTab('kosten'); }, curYm);
+  await frau.waitForSelector(`#fixedList li[data-id="${miete.id}"] .shared-pill`);
+  await frau.evaluate((id) => document.querySelector(`#fixedList li[data-id="${id}"]`).scrollIntoView({ block: 'center' }), miete.id);
+  await frau.waitForTimeout(250);
+  await shot(frau, 'cloud-35-frau-zaehlt-bei.png');
+  await frau.click(`#fixedList li[data-id="${miete.id}"] .title`);
+  await frau.waitForSelector('#dlg[open] [name=reason]');
+  assert.match(await frau.textContent('#dlgBody [data-share-box]'), /zählt bei Fatih/);
+  assert.equal(await frau.$('#dlgBody [name=shared]'), null, 'nur Fatih kann es wieder privat machen');
+  await frau.fill('#dlgBody [name=amount]', '1250');
+  await frau.click('#dlgForm button[type=submit]');
+  await frau.waitForTimeout(300);
+  assert.equal(await frau.isVisible('#dlg[open]'), true, 'ohne Begründung kein Speichern');
+  await frau.fill('#dlgBody [name=reason]', 'Mieterhöhung ab diesem Monat');
+  await frau.evaluate(() => document.querySelector('#dlgBody [data-share-box]').scrollIntoView({ block: 'start' }));
+  await frau.waitForTimeout(250);
+  await shot(frau, 'cloud-36-frau-aendert.png');
+  await frau.waitForTimeout(150);
+  await shot(frau, 'cloud-30-gemeinsam-begruendung.png');
+  await frau.click('#dlgForm button[type=submit]');
+  await frau.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.evaluate(() => Cloud.refreshShared()); // passiert sonst automatisch (Glocke, Zurückkehren in die App, spätestens nach 4 s)
+  assert.equal(await sumFix(fatih), fixBefore + 50, 'die Änderung der Partnerin kommt bei Fatih an');
+  // auch ohne Formular (z. B. „−“) wird nach der Begründung gefragt; ohne Begründung kein Speichern
+  assert.match(await apiErr(frau, 'PUT', `/api/fixed/${miete.id}`, { ...frauMiete, amount: '1', interval: 1 }), /Begründung/);
+  // weitere Bereiche: Einkommen, Ausgabe, Geburtstag, Zekât, Vermögen, Schuld – jeweils gemeinsam anlegen
+  const R = { shared: 'on', reason: 'gemeinsam angelegt' };
+  await api(frau, 'POST', '/api/incomes', { name: 'Kindergeld gemeinsam', amount: '255', interval: 1, ...R });
+  await api(frau, 'POST', '/api/entries', { kind: 'mehr', date: `${curYm}-03`, category: 'Kinder', amount: '40', note: 'Schuhe Kinder gemeinsam', ...R });
+  await api(frau, 'POST', '/api/birthdays', { name: 'Oma gemeinsam', day: 3, month: 4, ...R });
+  await api(frau, 'POST', '/api/zakat/years', { label: 'Gemeinsam 2026', due: '300', ...R });
+  await api(frau, 'POST', '/api/assets', { type: 'bargeld', name: 'Notgroschen gemeinsam', quantity: '1000', ...R });
+  const { id: kreditId } = await api(frau, 'POST', '/api/debts', { direction: 'schuld', person: 'Sparkasse', title: 'Gemeinsamer Kredit', amount: '1000', ...R });
+  assert.ok(kreditId >= OFF);
+  const seen = async (page, path, pick) => pick(await api(page, 'GET', path));
+  await fatih.evaluate(() => Cloud.refreshShared());
+  assert.ok((await seen(fatih, `/api/incomes?month=${curYm}`, (l) => l.find((x) => x.name === 'Kindergeld gemeinsam'))).foreign);
+  assert.ok((await seen(fatih, `/api/entries?month=${curYm}`, (l) => l.find((x) => x.note === 'Schuhe Kinder gemeinsam'))).foreign);
+  assert.ok((await seen(fatih, '/api/birthdays', (l) => l.find((x) => x.name === 'Oma gemeinsam'))).foreign);
+  assert.ok((await seen(fatih, '/api/zakat', (z) => z.years.find((x) => x.label === 'Gemeinsam 2026'))).foreign);
+  assert.ok((await seen(fatih, '/api/assets', (z) => z.assets.find((x) => x.name === 'Notgroschen gemeinsam'))).foreign);
+  // Fatih zahlt 200 € auf den gemeinsamen Kredit – ohne Begründung abgelehnt, mit Begründung für beide abgeglichen
+  assert.match(await apiErr(fatih, 'POST', `/api/debts/${kreditId}/payments`, { type: 'zahlung', amount: '200', date: `${curYm}-05` }), /Begründung/);
+  await api(fatih, 'POST', `/api/debts/${kreditId}/payments`, { type: 'zahlung', amount: '200', date: `${curYm}-05`, reason: 'Rate November' });
+  await frau.evaluate(() => Cloud.refreshShared());
+  const kredit = (await api(frau, 'GET', '/api/debts')).find((d) => d.id === kreditId);
+  assert.equal(kredit.remaining, 800, 'bei der Partnerin abgeglichen');
+  assert.match(kredit.payments[0].note, /eingetragen von Fatih/);
+  assert.match(await apiErr(fatih, 'PUT', `/api/debts/${kreditId}`, { ...kredit, shared: false, shared_field: '1', reason: 'x' }), /Nur Partnerin kann/);
+  // Beleg zur gemeinsamen Schuld: Fatih lädt hoch, die Partnerin sieht ihn
+  await fatih.evaluate(async ([id, b64]) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    await Cloud.upload('debt', id, new File([bytes], 'vertrag.png', { type: 'image/png' }));
+  }, [kreditId, png]);
+  await frau.evaluate(() => Cloud.refreshShared());
+  const fa = await api(frau, 'GET', `/api/attachments?type=debt&id=${kreditId}`);
+  assert.ok(fa.length === 1 && fa[0].url && fa[0].id >= OFF, JSON.stringify(fa));
+  // Fatih: 🔔 zeigt die Änderungen der Partnerin mit Begründung
+  await fatih.evaluate(() => Cloud.markActivitySeen());
+  const oma = (await api(frau, 'GET', '/api/birthdays')).find((x) => x.name === 'Oma gemeinsam');
+  await api(frau, 'PUT', `/api/birthdays/${oma.id}`, { name: 'Oma Fatma', day: 3, month: 4, reason: 'Name ergänzt' });
+  await fatih.evaluate(() => refreshBell());
+  await fatih.waitForSelector('#bellCount:not([hidden])');
+  assert.equal(await fatih.textContent('#bellCount'), '1');
+  await fatih.waitForFunction(() => document.querySelector('#toast').textContent.includes('🔔 Partnerin hat „Oma gemeinsam“ geändert'));
+  await fatih.click('#bellBtn');
+  await fatih.waitForFunction(() => document.querySelector('#dlgBody [data-activity]')?.textContent.includes('Oma'));
+  const feed = await fatih.textContent('#dlgBody [data-activity]');
+  assert.match(feed, /Partnerin hat „Oma gemeinsam“ geändert: Name Oma gemeinsam → Oma Fatma – Begründung: Name ergänzt/);
+  assert.match(feed, /Du hast bei „Sparkasse – Gemeinsamer Kredit“ −200,00\s€ eingetragen – jetzt offen 800,00\s€ – Begründung: Rate November/);
+  assert.match(feed, /Partnerin hat „Miete gemeinsam“ geändert: Betrag 1\.200,00\s€ → 1\.250,00\s€ – Begründung: Mieterhöhung ab diesem Monat/);
+  assert.match(feed, /Du hast die Fixkosten „Miete gemeinsam“ gemeinsam gemacht/);
+  await fatih.waitForTimeout(300);
+  await shot(fatih, 'cloud-31-verlauf.png');
+  await fatih.click('#dlgCancel');
+  await fatih.waitForSelector('#bellCount', { state: 'hidden' });
+  // ⓘ an der Miete: nur ihr Verlauf
+  await fatih.evaluate(() => render());
+  await fatih.click(`#fixedList li[data-id="${miete.id}"] [data-info]`);
+  await fatih.waitForFunction(() => document.querySelector('#dlgBody [data-activity]')?.textContent.includes('Mieterhöhung'));
+  assert.equal(await fatih.$$eval('#dlgBody [data-activity] li', (l) => l.length), 2, 'gemeinsam gemacht + Betrag geändert');
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-32-info-verlauf.png');
+  await fatih.click('#dlgCancel');
+  await shot(fatih, 'cloud-33-gemeinsam-liste.png');
+  // „−“ bei einem gemeinsamen Eintrag fragt nach der Begründung
+  await fatih.evaluate((m) => { state.month = m; state.kosten = 'variabel'; switchTab('kosten'); }, curYm);
+  const schuhe = (await api(fatih, 'GET', `/api/entries?month=${curYm}`)).find((x) => x.note === 'Schuhe Kinder gemeinsam');
+  await fatih.waitForSelector(`#entryList li[data-id="${schuhe.id}"] .del-btn`);
+  const answers = [];
+  const onDialog = (d) => { answers.push(d.type()); d.type() === 'prompt' ? d.accept('doppelt eingetragen') : d.accept(); };
+  fatih.on('dialog', onDialog);
+  await fatih.click(`#entryList li[data-id="${schuhe.id}"] .del-btn`);
+  await fatih.waitForFunction((id) => !document.querySelector(`#entryList li[data-id="${id}"]`), schuhe.id);
+  fatih.off('dialog', onDialog);
+  assert.deepEqual(answers, ['confirm', 'prompt']);
+  await frau.evaluate(() => Cloud.refreshShared());
+  assert.ok(!(await api(frau, 'GET', `/api/entries?month=${curYm}`)).some((x) => x.note === 'Schuhe Kinder gemeinsam'), 'auch bei ihr weg');
+  // Fatih macht die Miete wieder privat (nur er darf, weil sie bei ihm zählt)
+  await api(fatih, 'PUT', `/api/fixed/${miete.id}`, { name: 'Miete gemeinsam', category: 'Haus & Wohnen', amount: '1250', interval: 1, share: 100, shared_field: '1', reason: 'zahle ich wieder allein' });
+  const back = (await api(fatih, 'GET', `/api/fixed?month=${curYm}`)).find((f) => f.name === 'Miete gemeinsam');
+  assert.ok(back.id < OFF && !back.shared, JSON.stringify(back));
+  assert.equal(await sumFix(fatih), fixBefore + 50);
+  await frau.evaluate(() => Cloud.refreshShared());
+  assert.ok(!(await api(frau, 'GET', `/api/fixed?month=${curYm}`)).some((f) => f.name === 'Miete gemeinsam'));
+  // aufräumen
+  await api(fatih, 'DELETE', `/api/fixed/${back.id}`);
+  for (const [path, pick] of [[`/api/incomes?month=${curYm}`, (l) => l.find((x) => x.name === 'Kindergeld gemeinsam')], ['/api/birthdays', (l) => l.find((x) => x.name === 'Oma Fatma')],
+    ['/api/zakat', (z) => z.years.find((x) => x.label === 'Gemeinsam 2026')], ['/api/assets', (z) => z.assets.find((x) => x.name === 'Notgroschen gemeinsam')], ['/api/debts', (l) => l.find((x) => x.id === kreditId)]]) {
+    const it = pick(await api(frau, 'GET', path));
+    const base = path.split('?')[0].replace('/api/zakat', '/api/zakat/years');
+    await api(frau, 'DELETE', `${base}/${it.id}`, { reason: 'Test aufräumen' });
+  }
+  await fatih.evaluate(() => { state.kosten = 'fix'; state.tab = 'overview'; switchTab('overview'); });
+  await frau.evaluate(() => { state.kosten = 'fix'; state.tab = 'overview'; switchTab('overview'); });
+
   // ---------- 7. Zweites Gerät von Fatih: gleichzeitige Änderungen gehen nicht verloren ----------
   const handy = await newPage('handy');
   await handy.fill('#loginForm [name=email]', 'FATIH@example.com');
