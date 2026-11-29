@@ -663,6 +663,9 @@ ${dd}      17:12
   await fatih.check('#dlgBody [name=shared]');
   assert.equal(await fatih.isVisible('#dlgBody [name=reason]'), true);
   await fatih.fill('#dlgBody [name=reason]', 'Miete zahlen wir zusammen');
+  await fatih.evaluate(() => document.querySelector('#dlgBody [data-share-box]').scrollIntoView({ block: 'center' }));
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-34-schalter-gemeinsam.png');
   await fatih.click('#dlgForm button[type=submit]');
   await fatih.waitForSelector('#dlg', { state: 'hidden' });
   await fatih.waitForFunction(() => document.querySelector('#toast').textContent.includes('Jetzt gemeinsam'));
@@ -678,6 +681,10 @@ ${dd}      17:12
   assert.equal(await sumFix(frau), frauFixBefore, 'bei ihr nicht abgezogen');
   // sie ändert den Betrag – ohne Begründung geht es nicht
   await frau.evaluate((m) => { state.month = m; state.kosten = 'fix'; switchTab('kosten'); }, curYm);
+  await frau.waitForSelector(`#fixedList li[data-id="${miete.id}"] .shared-pill`);
+  await frau.evaluate((id) => document.querySelector(`#fixedList li[data-id="${id}"]`).scrollIntoView({ block: 'center' }), miete.id);
+  await frau.waitForTimeout(250);
+  await shot(frau, 'cloud-35-frau-zaehlt-bei.png');
   await frau.click(`#fixedList li[data-id="${miete.id}"] .title`);
   await frau.waitForSelector('#dlg[open] [name=reason]');
   assert.match(await frau.textContent('#dlgBody [data-share-box]'), /zählt bei Fatih/);
@@ -687,6 +694,9 @@ ${dd}      17:12
   await frau.waitForTimeout(300);
   assert.equal(await frau.isVisible('#dlg[open]'), true, 'ohne Begründung kein Speichern');
   await frau.fill('#dlgBody [name=reason]', 'Mieterhöhung ab diesem Monat');
+  await frau.evaluate(() => document.querySelector('#dlgBody [data-share-box]').scrollIntoView({ block: 'start' }));
+  await frau.waitForTimeout(250);
+  await shot(frau, 'cloud-36-frau-aendert.png');
   await frau.waitForTimeout(150);
   await shot(frau, 'cloud-30-gemeinsam-begruendung.png');
   await frau.click('#dlgForm button[type=submit]');

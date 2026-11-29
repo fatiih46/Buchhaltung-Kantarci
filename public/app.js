@@ -530,7 +530,7 @@ async function renderPlan() {
       <div class="right num ${i.ended ? 'muted' : ''}">${fmt(i.amount)}${i.interval > 1 ? `<div class="meta">${fmt(i.amount / i.interval)} / Monat</div>` : ''}</div>
       ${delBtn(`/api/incomes/${i.id}`, i.name)}
     </li>`).join('') : '<li class="muted small">Noch kein Einkommen eingetragen.</li>';
-  $('#incomeTotal').textContent = fmt(incomes.filter((i) => !i.ended).reduce((s, i) => s + i.amount / i.interval, 0));
+  $('#incomeTotal').textContent = fmt(incomes.filter((i) => !i.ended && !i.foreign).reduce((s, i) => s + i.amount / i.interval, 0));
   $$('#incomeList li[data-id]').forEach((li) => li.addEventListener('click', () =>
     openIncomeDialog(incomes.find((i) => i.id === Number(li.dataset.id)))));
 
@@ -554,8 +554,9 @@ async function renderPlan() {
         ${delBtn(`/api/fixed/${f.id}`, f.name)}
       </li>`).join('')}
     </ul>`).join('') : '<p class="muted small empty">Noch keine Fixkosten eingetragen.</p>';
-  const fixSum = fixed.filter((f) => f.kind !== 'budget').reduce((s, f) => s + monthly(f), 0);
-  const budSum = fixed.filter((f) => f.kind === 'budget').reduce((s, f) => s + monthly(f), 0);
+  // gemeinsame Einträge, die bei jemand anderem zählen („zählt bei …“), gehören nicht in deine Summe
+  const fixSum = fixed.filter((f) => f.kind !== 'budget' && !f.foreign).reduce((s, f) => s + monthly(f), 0);
+  const budSum = fixed.filter((f) => f.kind === 'budget' && !f.foreign).reduce((s, f) => s + monthly(f), 0);
   $('#fixedTotal').innerHTML = budSum
     ? `${fmt(fixSum + budSum)}<div class="meta" style="font-weight:400">${fmt(fixSum)} fix + ${fmt(budSum)} Budgets</div>`
     : fmt(fixSum);
@@ -713,8 +714,8 @@ function openPotDialog(pot) {
 // ---------- Variable Ausgaben ----------
 async function renderEntries() {
   const entries = await api('GET', `/api/entries?month=${state.month}`);
-  const out = entries.filter((e) => e.kind === 'mehr').reduce((s, e) => s + e.amount, 0);
-  const inc = entries.filter((e) => e.kind === 'weniger').reduce((s, e) => s + e.amount, 0);
+  const out = entries.filter((e) => e.kind === 'mehr' && !e.foreign).reduce((s, e) => s + e.amount, 0);
+  const inc = entries.filter((e) => e.kind === 'weniger' && !e.foreign).reduce((s, e) => s + e.amount, 0);
   $('#entrySummary').innerHTML = entries.length ? `<div class="summary-row">
       <div><small>Ausgegeben</small><strong class="neg">${fmt(out)}</strong></div>
       ${inc ? `<div><small>Einnahmen / Erstattungen</small><strong class="pos">${fmt(inc)}</strong></div>` : ''}
