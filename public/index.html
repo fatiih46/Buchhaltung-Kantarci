@@ -6,7 +6,7 @@
   <title>Haushaltsbuch</title>
   <meta name="theme-color" content="#1f6f5c">
   <!-- muss mit public/version.json übereinstimmen (wird getestet) -->
-  <meta name="app-version" content="2026.11.29.2">
+  <meta name="app-version" content="2026.11.29.3">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
@@ -86,6 +86,22 @@
           <div class="muted small">Für mich verfügbar</div>
           <div class="hero-amount" id="available">–</div>
           <div class="muted small" id="plannedHint"></div>
+          <!-- Fix / Variabel / Einkommen auf einen Blick -->
+          <div class="glance-stats" id="glanceStats"></div>
+          <div class="split-bar" id="splitBar" aria-hidden="true"></div>
+          <div class="split-legend" id="splitLegend"></div>
+        </div>
+
+        <!-- Was steht noch an, was ist schon bezahlt -->
+        <div class="card glance">
+          <div class="glance-col">
+            <h3>⏳ Steht noch an</h3>
+            <ul class="glance-list" id="pendingList"><li class="muted small">Lade …</li></ul>
+          </div>
+          <div class="glance-col">
+            <h3>✅ Schon bezahlt <span class="muted small" id="paidMonth"></span></h3>
+            <ul class="glance-list" id="paidList"><li class="muted small">Lade …</li></ul>
+          </div>
         </div>
 
         <!-- Startseite: alles auf einen Blick, antippen öffnet den Bereich -->
