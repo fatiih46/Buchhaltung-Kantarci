@@ -561,8 +561,6 @@ function renderGlance(s) {
 
     // schon bezahlt im gewählten Monat
     const inMonth = (p) => String(p.date).startsWith(state.month);
-    const debtPaid = debts.filter((d) => !d.foreign && d.direction === 'schuld')
-      .reduce((t, d) => t + d.payments.filter((p) => p.type !== 'erhoehung' && inMonth(p)).reduce((x, p) => x + p.amount, 0), 0);
     const giftPaid = birthdays.filter((b) => !b.foreign)
       .reduce((t, b) => t + (b.gifts || []).reduce((x, g) => x + (g.payments || []).filter(inMonth).reduce((y, p) => y + p.amount, 0), 0), 0);
     const zakatPaid = (zakat.years || []).filter((y) => !y.foreign)
@@ -570,7 +568,6 @@ function renderGlance(s) {
     const paid = [
       { icon: '🔁', text: 'Fixkosten', sub: 'jeden Monat automatisch', amount: fix, tile: 'kosten' },
       { icon: '🛒', text: 'Variable Ausgaben', sub: 'Einkaufen, Tanken & Co.', amount: vari, tile: 'kosten' },
-      { icon: '💳', text: 'Schulden zurückgezahlt', amount: debtPaid, tile: 'schuld' },
       { icon: '🎁', text: 'Geschenke angezahlt', amount: giftPaid, tile: 'geburtstag' },
       { icon: '🕌', text: 'Zekât gegeben', amount: zakatPaid, tile: 'zekat' },
     ].filter((p) => p.amount > 0);
@@ -1802,21 +1799,20 @@ async function renderLists() {
   if (state.list === 'vermoegen') return renderAssets();
 
   const all = await api('GET', '/api/debts');
-  const byDir = (dir) => all.filter((d) => d.direction === dir).sort((a, b) => a.done - b.done);
+  // erledigte (ganz bezahlte) ausblenden – nur auf Wunsch unten anzeigen
+  const doneList = all.filter((d) => d.done);
+  const byDir = (dir) => all.filter((d) => d.direction === dir && (!d.done || state.showDoneDebts));
   const schulden = byDir('schuld'), forderungen = byDir('forderung');
   const openOf = (list) => list.filter((d) => !d.foreign).reduce((s, d) => s + Math.max(0, d.remaining), 0);
   const owe = openOf(schulden), get = openOf(forderungen);
-  const rates = schulden.filter((d) => !d.done && !d.foreign).reduce((s, d) => s + d.monthly_rate, 0);
   $('#listAdd').hidden = true; // eigene ＋-Knöpfe pro Abschnitt
   $('#listSummary').innerHTML = all.length ? `<div class="summary-row">
       <div><small>Ich schulde noch</small><strong class="neg">${fmt(owe)}</strong></div>
       <div><small>Bekomme ich noch</small><strong class="pos">${fmt(get)}</strong></div>
-      ${rates > 0 ? `<div><small>Raten / Monat</small><strong>${fmt(rates)}</strong></div>` : ''}
     </div>` : '';
   $('#listEmpty').hidden = true;
   const row = (d) => {
     const isDebt = d.direction === 'schuld';
-    const pct = Math.min(100, ((d.paid + d.autoPaid) / d.total) * 100);
     const meta = [
       d.auto_pay && d.monthly_rate > 0 && !d.done ? `🔁 ${fmt(d.monthly_rate)} jeden Monat automatisch${d.autoEnd ? ` bis ${fmtMonth(d.autoEnd)}` : ''}${d.autoMonths ? ` · schon ${d.autoMonths}× (${fmt(d.autoPaid)})` : ' · startet ' + fmtDate(d.start_date)}` : '',
       !d.auto_pay && d.monthly_rate > 0 && !d.done ? `Rate ${fmt(d.monthly_rate)}/Monat${d.monthsLeft ? ` · noch ca. ${d.monthsLeft} Monat${d.monthsLeft === 1 ? '' : 'e'}` : ''}` : '',
@@ -1826,11 +1822,9 @@ async function renderLists() {
     return `<li data-id="${d.id}" class="${d.shared ? 'shared' : ''}">
       <div class="grow">
         <div class="title">${esc(d.person)}${d.title ? ` <span class="muted">– ${esc(d.title)}</span>` : ''}${shareBadge(d, 'debts', d.person)}</div>
-        <div class="meta">${d.done ? 'vollständig ' + (isDebt ? 'zurückgezahlt' : 'erhalten') : `offen <strong class="num">${fmt(d.remaining)}</strong> von ${fmt(d.total)}`}</div>
-        ${d.increased > 0 ? `<div class="meta">${fmt(d.amount)} + ${fmt(d.increased)} ${isDebt ? 'nachträglich geliehen' : 'nachträglich verliehen'}</div>` : ''}
+        <div class="meta">${d.done ? 'erledigt ✓' : `noch <strong class="num ${isDebt ? 'neg' : 'pos'}">${fmt(d.remaining)}</strong> ${isDebt ? 'zu zahlen' : 'zu bekommen'}`}</div>
         ${meta ? `<div class="meta">${meta}</div>` : ''}
         ${d.filesTotal ? `<div class="meta clip">📎 ${d.filesTotal} Beleg${d.filesTotal === 1 ? '' : 'e'}</div>` : ''}
-        <div class="progress ${isDebt ? '' : 'in'}"><i style="width:${pct}%"></i></div>
       </div>
       <div class="row-actions">
         ${d.done ? '<span class="pill done">erledigt ✓</span>' : ''}
@@ -1844,8 +1838,11 @@ async function renderLists() {
       <div class="meta">${list.length ? `noch offen <strong class="num ${dir === 'schuld' ? 'neg' : 'pos'}">${fmt(open)}</strong>` : empty}</div></div>
       <button type="button" class="btn small" data-new-debt="${dir}">＋ ${dir === 'schuld' ? 'Schuld' : 'Forderung'}</button></li>
     ${list.map(row).join('')}`;
-  $('#listBody').innerHTML = section('schuld', schulden, '📉 Ich schulde', owe, 'Keine Schulden eingetragen. 🎉')
-    + section('forderung', forderungen, '📈 Bekomme ich zurück', get, 'Niemand schuldet dir etwas.');
+  $('#listBody').innerHTML = section('schuld', schulden, '📉 Ich schulde', owe, 'Keine offenen Schulden. 🎉')
+    + section('forderung', forderungen, '📈 Bekomme ich zurück', get, 'Niemand schuldet dir etwas.')
+    + (doneList.length ? `<li class="list-section"><button type="button" class="linkish" data-toggle-done>${state.showDoneDebts
+      ? '✓ Erledigte wieder ausblenden' : `✓ ${doneList.length} erledigte anzeigen`}</button></li>` : '');
+  $('#listBody [data-toggle-done]')?.addEventListener('click', () => { state.showDoneDebts = !state.showDoneDebts; renderLists(); });
   $$('#listBody [data-new-debt]').forEach((b) => b.addEventListener('click', () => openDebtDialog({ direction: b.dataset.newDebt })));
   $$('#listBody li[data-id]').forEach((li) => li.addEventListener('click', (e) => {
     const d = all.find((x) => x.id === Number(li.dataset.id));
