@@ -505,3 +505,89 @@ returns void language sql volatile security definer set search_path = public as 
 $$;
 revoke all on function public.mark_activity_seen() from public, anon;
 grant execute on function public.mark_activity_seen() to authenticated;
+
+-- ---------- 🧾 Belege-Archiv (z. B. für einen Laden): unveränderbar ----------
+-- Belege werden im Original gespeichert, mit SHA-256-Fingerabdruck und Zeitpunkt vom Server.
+-- Es gibt KEINE Erlaubnis zum Ändern oder Löschen – weder für die Daten noch für die Dateien.
+-- Korrekturen und Stornos werden als eigene Einträge mit Begründung angehängt; das Original bleibt immer erhalten.
+-- Hinweis: Privat entwickelte App, keine geprüfte GoBD-Software, keine Gewähr (siehe App und docs/BELEGARCHIV.md).
+create table if not exists public.archive_receipts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  doc_date date not null,
+  supplier text not null default '' check (char_length(supplier) <= 120),
+  amount numeric(12, 2) check (amount is null or abs(amount) < 100000000),
+  category text not null default '' check (char_length(category) <= 60),
+  payment text not null default '' check (payment in ('', 'bar', 'karte', 'ueberweisung', 'paypal', 'sonstiges')),
+  note text not null default '' check (char_length(note) <= 300),
+  file_path text not null unique,
+  file_type text not null check (file_type in ('image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf')),
+  file_name text not null default '' check (char_length(file_name) <= 200),
+  file_size bigint not null check (file_size > 0),
+  sha256 text not null check (sha256 ~ '^[0-9a-f]{64}$'),
+  archived_at timestamptz not null default now()
+);
+create index if not exists archive_receipts_user_idx on public.archive_receipts (user_id, doc_date);
+
+create table if not exists public.archive_events (
+  id uuid primary key default gen_random_uuid(),
+  receipt_id uuid not null references public.archive_receipts (id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  kind text not null check (kind in ('korrektur', 'storno')),
+  changes jsonb not null default '{}'::jsonb,
+  reason text not null check (char_length(trim(reason)) between 3 and 300),
+  at timestamptz not null default now()
+);
+create index if not exists archive_events_receipt_idx on public.archive_events (receipt_id);
+
+-- Zeitpunkt und Person setzt immer der Server (nicht das Handy); Datei muss im eigenen Ordner liegen
+create or replace function public.archive_receipt_stamp()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.user_id := auth.uid();
+  new.archived_at := now();
+  if split_part(new.file_path, '/', 1) <> auth.uid()::text then
+    raise exception 'Datei muss im eigenen Ordner liegen';
+  end if;
+  return new;
+end $$;
+drop trigger if exists archive_receipt_stamp on public.archive_receipts;
+create trigger archive_receipt_stamp before insert on public.archive_receipts
+  for each row execute function public.archive_receipt_stamp();
+
+create or replace function public.archive_event_stamp()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  new.user_id := auth.uid();
+  new.at := now();
+  return new;
+end $$;
+drop trigger if exists archive_event_stamp on public.archive_events;
+create trigger archive_event_stamp before insert on public.archive_events
+  for each row execute function public.archive_event_stamp();
+
+alter table public.archive_receipts enable row level security;
+alter table public.archive_events enable row level security;
+revoke all on public.archive_receipts, public.archive_events from anon, authenticated;
+grant select, insert on public.archive_receipts, public.archive_events to authenticated;  -- kein update, kein delete
+drop policy if exists "archive_receipts_select" on public.archive_receipts;
+drop policy if exists "archive_receipts_insert" on public.archive_receipts;
+create policy "archive_receipts_select" on public.archive_receipts for select to authenticated using (user_id = auth.uid());
+create policy "archive_receipts_insert" on public.archive_receipts for insert to authenticated with check (user_id = auth.uid());
+drop policy if exists "archive_events_select" on public.archive_events;
+drop policy if exists "archive_events_insert" on public.archive_events;
+create policy "archive_events_select" on public.archive_events for select to authenticated using (user_id = auth.uid());
+create policy "archive_events_insert" on public.archive_events for insert to authenticated with check (
+  user_id = auth.uid() and exists (select 1 from public.archive_receipts r where r.id = receipt_id and r.user_id = auth.uid()));
+
+-- eigener Speicher-Bereich für Archiv-Dateien: nur hochladen und ansehen, nie löschen oder überschreiben
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('archiv', 'archiv', false, 20971520,
+        array['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'])
+on conflict (id) do nothing;
+drop policy if exists "archiv_select_own" on storage.objects;
+drop policy if exists "archiv_insert_own" on storage.objects;
+create policy "archiv_select_own" on storage.objects
+  for select to authenticated using (bucket_id = 'archiv' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "archiv_insert_own" on storage.objects
+  for insert to authenticated with check (bucket_id = 'archiv' and (storage.foldername(name))[1] = auth.uid()::text);

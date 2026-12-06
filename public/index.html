@@ -6,7 +6,7 @@
   <title>Haushaltsbuch</title>
   <meta name="theme-color" content="#1f6f5c">
   <!-- muss mit public/version.json übereinstimmen (wird getestet) -->
-  <meta name="app-version" content="2026.11.29.4">
+  <meta name="app-version" content="2026.12.06">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon.svg">
@@ -129,6 +129,42 @@
           <h2>Fixkosten und variable Kosten</h2>
           <p class="muted small">Pro Kategorie in diesem Monat: was fest jeden Monat anfällt und was du zusätzlich ausgegeben hast.</p>
           <div class="table-wrap"><table class="mini-table fv-table" id="fixVarTable"></table></div>
+        </div>
+      </section>
+
+      <!-- 🧾 Belege-Archiv (z. B. für einen Laden) -->
+      <section data-view="archiv" hidden>
+        <div class="card archive-warn">
+          ⚠️ <strong>Wichtig – bitte lesen:</strong> Das Belege-Archiv ist Teil einer <strong>privat entwickelten App</strong> und <strong>keine geprüfte GoBD-Software</strong>.
+        <strong>Datenschutz:</strong> Die Belege liegen bei einem kostenlosen Cloud-Dienst (Supabase) und sind <strong>nicht besonders geschützt</strong> (keine Ende-zu-Ende-Verschlüsselung, kein Vertrag zur Auftragsverarbeitung, Verwalter der Datenbank hätte Zugriff) – keine Kunden- oder besonders schutzwürdigen Daten speichern.
+        <strong>Keine Haftung, keine Gewähr</strong>, dass das Finanzamt die digitalen Belege anerkennt, dass sie vollständig erhalten bleiben oder die Aufbewahrungsfristen erfüllt sind. <strong>Vorher mit dem Steuerberater klären</strong> und Papierbelege bis dahin aufheben. Lade regelmäßig das PDF herunter und sichere es selbst.
+        </div>
+        <div class="card">
+          <h2>🧾 Beleg archivieren</h2>
+          <p class="muted small">Der Beleg wird <strong>im Original</strong> gespeichert und ist danach <strong>gesperrt</strong> – er kann nicht mehr geändert oder gelöscht werden. Korrekturen und Stornos gehen nur mit Begründung; das Original bleibt immer erhalten. Jeder Beleg bekommt einen Fingerabdruck (SHA-256) und den Zeitpunkt vom Server.</p>
+          <div class="scan-row">
+            <label class="btn scan-btn">📷 Bon fotografieren<input type="file" accept="image/*" capture="environment" data-archive-file hidden></label>
+            <label class="btn scan-btn alt">🖼️ Foto / PDF auswählen<input type="file" accept="image/*,application/pdf" data-archive-file hidden></label>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Belege</h2>
+            <select id="archiveRange" aria-label="Zeitraum">
+              <option value="monat">Dieser Monat</option>
+              <option value="quartal">Dieses Quartal</option>
+              <option value="jahr">Dieses Jahr</option>
+              <option value="alle">Alle</option>
+            </select>
+          </div>
+          <div id="archiveSummary" class="summary-row"></div>
+          <ul class="list" id="archiveList"></ul>
+          <p class="muted small empty" id="archiveEmpty" hidden>Noch keine Belege in diesem Zeitraum.</p>
+          <div class="archive-actions">
+            <button type="button" class="btn primary" id="archivePdf">📄 PDF herunterladen</button>
+            <button type="button" class="btn" id="archiveDoc">📝 Vorlage Verfahrensdokumentation (PDF)</button>
+          </div>
+          <p class="muted small">Das PDF enthält eine Liste aller Belege des Zeitraums mit Summen und danach jeden Beleg als eigene Seite – z. B. für den Steuerberater.</p>
         </div>
       </section>
 
@@ -300,15 +336,37 @@
         <li><strong>Keine Haftung.</strong> Der Betreiber übernimmt – soweit gesetzlich zulässig – keine Haftung für Schäden, Datenverlust, falsche Berechnungen oder Entscheidungen, die du auf Grundlage der App triffst. Das gilt nicht bei Vorsatz oder grober Fahrlässigkeit.</li>
         <li><strong>Keine besonderen Schutzmechanismen</strong> wie bei Banken (z. B. keine Zwei-Faktor-Anmeldung, keine Prüfung durch Dritte). Trag deshalb <strong>keine Passwörter, PINs, TANs oder Zugangsdaten</strong> ein und verwende ein eigenes, sicheres Passwort.</li>
         <li><strong>Datenschutz:</strong> Deine Einträge sieht in der App nur dein eigenes Konto; im gemeinsamen Haushalt sieht die andere Person nur Monatssummen und die gemeinsamen Budgets – außer du gibst unter ⚙ „Gegenseitig ansehen“ frei, dann darf sie alles ansehen – und, wenn du es ausdrücklich erlaubst, auch ändern. Der Betreiber sieht in seiner Übersicht nur, <em>wer</em> die App nutzt (Name, E-Mail, Haushalt, Anmelde- und Nutzungszeitpunkt) – keine Beträge oder Einträge. Technisch liegen die Daten bei Supabase (Server in Frankfurt); als Verwalter der Datenbank hätte der Betreiber dort Zugriff, schaut sich Inhalte aber nicht an.</li>
+        <li><strong>Datenschutz – kein besonderer Schutz:</strong> Die Daten liegen bei einem kostenlosen Cloud-Dienst und sind <strong>nicht besonders geschützt</strong> (keine Ende-zu-Ende-Verschlüsselung, kein Vertrag zur Auftragsverarbeitung). Speichere deshalb <strong>keine Daten anderer Personen</strong> (z. B. Kundendaten) und nichts, was besonders schutzwürdig ist.</li>
+        <li><strong>Geschäftliche Nutzung und Belege-Archiv:</strong> Die App ist <strong>keine geprüfte Buchhaltungs- oder GoBD-Software</strong>. Es gibt keine Gewähr, dass das Finanzamt digital gespeicherte Belege anerkennt oder dass Aufbewahrungsfristen erfüllt werden – das liegt allein in deiner Verantwortung. Kläre das vorher mit deinem Steuerberater.</li>
         <li>Berechnungen (z. B. verfügbarer Betrag, Zekât) sind eine <strong>Hilfe</strong> und ersetzen keine Beratung.</li>
         <li>Konto oder Daten löschen lassen: einfach beim Betreiber melden.</li>
       </ul>
     </div>
-    <label class="check notice-accept"><input type="checkbox" id="noticeAccept"> Ich habe die Nutzungsbedingungen gelesen und akzeptiere sie: <strong>Nutzung auf eigene Gefahr, keine Haftung des Betreibers.</strong></label>
+    <label class="check notice-accept"><input type="checkbox" id="noticeAccept"> <span>Ich habe die Nutzungsbedingungen gelesen und akzeptiere sie: <strong>Nutzung auf eigene Gefahr, keine Haftung des Betreibers, kein besonderer Datenschutz.</strong></span></label>
     <div class="dlg-actions">
       <button type="button" class="btn ghost" id="noticeCancel">Abbrechen</button>
       <span class="spacer"></span>
       <button type="button" class="btn primary" id="noticeOk" disabled>Akzeptieren</button>
+    </div>
+  </dialog>
+
+  <!-- Belege-Archiv: Hinweise einmal bestätigen -->
+  <dialog id="archiveDlg" aria-labelledby="archiveDlgTitle">
+    <h2 id="archiveDlgTitle">🧾 Belege-Archiv – bitte zuerst lesen</h2>
+    <div class="notice-text">
+      <ul>
+        <li><strong>Privat entwickelte App, keine geprüfte GoBD-Software.</strong> Ob das Finanzamt digital gespeicherte Belege anerkennt, hängt vom ganzen Ablauf ab (u. a. Verfahrensdokumentation). Dafür gibt es <strong>keine Gewähr</strong>.</li>
+        <li><strong>Kläre das vorher mit deinem Steuerberater</strong> und hebe die Papierbelege auf, bis er zugestimmt hat. Die Aufbewahrungspflicht (in der Regel 8 Jahre für Belege) liegt allein bei dir.</li>
+        <li><strong>Datenschutz – kein besonderer Schutz:</strong> Die Belege liegen bei einem kostenlosen Cloud-Dienst (Supabase, Server in Frankfurt), ohne Ende-zu-Ende-Verschlüsselung und ohne Vertrag zur Auftragsverarbeitung. Der Verwalter der Datenbank hätte technisch Zugriff. Speichere <strong>keine Kundendaten</strong> oder besonders schutzwürdige Daten.</li>
+        <li><strong>Keine Haftung</strong> des Betreibers – soweit gesetzlich zulässig – für Datenverlust, Nichtanerkennung, Nachzahlungen, Strafen oder sonstige Schäden. Das gilt nicht bei Vorsatz oder grober Fahrlässigkeit.</li>
+        <li>Der kostenlose Speicher ist begrenzt und der Dienst kann pausieren. <strong>Lade regelmäßig das PDF herunter und sichere es selbst.</strong></li>
+      </ul>
+    </div>
+    <label class="check notice-accept"><input type="checkbox" id="archiveAccept"> <span>Ich habe das gelesen und nutze das Belege-Archiv <strong>auf eigene Gefahr, ohne Haftung des Betreibers und ohne besonderen Datenschutz</strong>.</span></label>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" id="archiveCancel">Abbrechen</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn primary" id="archiveOk" disabled>Akzeptieren</button>
     </div>
   </dialog>
 

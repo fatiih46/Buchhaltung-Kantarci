@@ -223,7 +223,7 @@ function showNotice({ confirmText = 'Akzeptieren', cancel = false, cancelText = 
     d.oncancel = (e) => { e.preventDefault(); if (cancel || readOnly) done(readOnly); }; // sonst nur über die Knöpfe
   });
 }
-const noticeKey = () => `nutzungsbedingungen-v2-${state.me.user.id}`;
+const noticeKey = () => `nutzungsbedingungen-v3-${state.me.user.id}`;
 function noticeSeen() {
   if (state.me.noticeAccepted) return true;
   try { return localStorage.getItem(noticeKey()) === '1'; } catch { return false; }
@@ -242,7 +242,7 @@ function authMessage(err) {
 // ---------- Navigation ----------
 $$('[data-tab]').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
 const SECTION_TITLE = { kosten: '💶 Einnahmen & Kosten', stats: '📊 Auswertung', schuld: '📉 Schulden & Forderungen',
-  vermoegen: '🥇 Vermögen & Gold', zekat: '🕌 Zekât', geburtstag: '🎂 Geburtstage & Geschenke', household: '🏠 Haushalt', account: '⚙ Mein Konto' };
+  vermoegen: '🥇 Vermögen & Gold', zekat: '🕌 Zekât', geburtstag: '🎂 Geburtstage & Geschenke', household: '🏠 Haushalt', account: '⚙ Mein Konto', archiv: '🧾 Belege-Archiv' };
 // Schulden, Forderungen, Vermögen, Zekât und Geburtstage teilen sich eine Ansicht
 const LIST_TABS = ['schuld', 'forderung', 'vermoegen', 'zekat', 'geburtstag'];
 function switchTab(tab) {
@@ -304,6 +304,7 @@ async function render() {
     if (state.tab === 'stats') await renderStats();
     if (LIST_TABS.includes(state.tab)) await renderLists();
     if (state.tab === 'household') await renderHousehold();
+    if (state.tab === 'archiv') await renderArchive();
     if (state.tab === 'account') renderAccount();
   } catch (err) { toast(err.message); }
 }
@@ -588,6 +589,7 @@ const TILES = [
   { key: 'zekat', icon: '🕌', title: 'Zekât', tone: 'purple' },
   { key: 'stats', icon: '📊', title: 'Auswertung', tone: 'blue' },
   { key: 'household', icon: '🏠', title: 'Haushalt', tone: 'orange' },
+  { key: 'archiv', icon: '🧾', title: 'Belege-Archiv (Laden & Steuer)', tone: 'slate', cloud: true },
 ];
 function renderTiles(s) {
   const cloud = !!window.Cloud?.enabled;
@@ -604,6 +606,7 @@ function renderTiles(s) {
     zekat: s.zakatOpen > 0 ? [`noch ${fmt(s.zakatOpen)}`, 'zu geben'] : ['alles gegeben ✓', 'Zahlungen & Nachweis'],
     stats: [fmt(s.spent), 'diesen Monat ausgegeben'],
     household: cloud ? ['…', ''] : ['', 'gemeinsamer Überblick'],
+    archiv: ['…', ''],
   };
   $('#tiles').innerHTML = TILES.filter((t) => !t.cloud || cloud).map((t) => `
     <button type="button" class="tile tone-${t.tone}" data-tile="${t.key}">
@@ -625,6 +628,12 @@ function renderTiles(s) {
       fill('kasse', active.length ? `noch ${fmt(k.totals.available)}` : 'Noch keins',
         active.length ? `von ${fmt(k.totals.amount + k.totals.carryIn)} · ${active.length} Budget${active.length === 1 ? '' : 's'}` : 'z. B. Tanken, Einkaufen');
     }).catch(() => fill('kasse', '–', ''));
+    if (Cloud.archive && Cloud.archive.accepted()) {
+      Cloud.archive.list().then((l) => {
+        const m = l.filter((r) => r.doc_date.startsWith(state.month));
+        fill('archiv', `${l.filter((r) => !r.storno).length} Beleg${l.length === 1 ? '' : 'e'}`, m.length ? `${monthLabel(state.month)}: ${fmt(archiveSum(m))}` : 'gesperrt & mit Fingerabdruck');
+      }).catch(() => fill('archiv', '–', 'Datenbank noch nicht eingerichtet'));
+    } else fill('archiv', 'Bons digital', 'aufbewahren · PDF für die Steuer');
     api('GET', `/api/household?month=${state.month}`).then((h) => {
       fill('household', h.members.length > 1 ? `${fmt(h.total.available)}` : 'Nur du', h.members.length > 1 ? `zusammen verfügbar · ${h.members.map((m) => esc(m.name)).join(', ')}` : 'Partner/in einladen');
     }).catch(() => fill('household', '–', ''));
@@ -2431,6 +2440,378 @@ async function drawAttachments(el) {
     ${compact ? '' : `<div class="att-buttons">${pickButtons('att-input')}</div>`}
     <div class="att-status muted small"></div>`;
 }
+
+// ---------- 🧾 Belege-Archiv: Belege im Original, gesperrt, mit Fingerabdruck; PDF für den Steuerberater ----------
+const ARCHIVE_CATS = ['Wareneinkauf', 'Büro & Material', 'Fahrzeug & Tanken', 'Miete & Nebenkosten', 'Telefon & Internet', 'Werbung',
+  'Bewirtung', 'Reparatur & Wartung', 'Versicherung', 'Reisekosten', 'Sonstiges'];
+const ARCHIVE_PAY = { '': '–', bar: 'bar', karte: 'Karte', ueberweisung: 'Überweisung', paypal: 'PayPal', sonstiges: 'sonstiges' };
+const CAT_TO_ARCHIVE = { 'Auto & Verschleiß': 'Fahrzeug & Tanken', 'Einkaufen & Lebensmittel': 'Wareneinkauf', 'Essen gehen & Lieferdienste': 'Bewirtung',
+  'Handy, Internet & Abos': 'Telefon & Internet', 'Drogerie & Haushalt': 'Büro & Material', 'Versicherungen': 'Versicherung', 'Urlaub': 'Reisekosten',
+  'Nebenkosten & Energie': 'Miete & Nebenkosten', 'Haus & Wohnen': 'Reparatur & Wartung' };
+const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+const fmtSize = (n) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+let archiveCache = null;
+// Zeitraum zum gewählten Monat oben: Monat, Quartal, Jahr oder alles
+function archiveRange() {
+  const kind = $('#archiveRange')?.value || 'monat';
+  const [y, m] = state.month.split('-').map(Number);
+  if (kind === 'monat') return { kind, from: `${state.month}-01`, to: `${state.month}-31`, label: monthLabel(state.month) };
+  if (kind === 'quartal') {
+    const q = Math.floor((m - 1) / 3), a = q * 3 + 1, b = a + 2;
+    return { kind, from: `${y}-${String(a).padStart(2, '0')}-01`, to: `${y}-${String(b).padStart(2, '0')}-31`, label: `${q + 1}. Quartal ${y}` };
+  }
+  if (kind === 'jahr') return { kind, from: `${y}-01-01`, to: `${y}-12-31`, label: `Jahr ${y}` };
+  return { kind, from: '0000-01-01', to: '9999-12-31', label: 'alle Belege' };
+}
+const inRange = (r, range) => r.doc_date >= range.from && r.doc_date <= range.to;
+const archiveSum = (list) => list.filter((r) => !r.storno).reduce((s, r) => s + (r.amount || 0), 0);
+
+// einmal bestätigen: Datenschutz, Haftung, keine geprüfte Software
+function ensureArchiveAccepted() {
+  if (Cloud.archive.accepted()) return Promise.resolve(true);
+  const dlg = $('#archiveDlg');
+  $('#archiveAccept').checked = false;
+  $('#archiveOk').disabled = true;
+  return new Promise((resolve) => {
+    const done = async (ok) => {
+      if (ok) { try { await Cloud.archive.accept(); } catch (err) { toast(err.message); ok = false; } }
+      dlg.close();
+      resolve(ok);
+    };
+    $('#archiveOk').onclick = () => done(true);
+    $('#archiveCancel').onclick = () => done(false);
+    dlg.oncancel = (e) => { e.preventDefault(); done(false); };
+    dlg.showModal();
+  });
+}
+$('#archiveAccept').addEventListener('change', (e) => { $('#archiveOk').disabled = !e.target.checked; });
+
+async function renderArchive() {
+  if (!window.Cloud?.enabled) return;
+  if (!(await ensureArchiveAccepted())) { switchTab('overview'); return; }
+  const list = await Cloud.archive.list();
+  archiveCache = list;
+  const range = archiveRange();
+  const shown = list.filter((r) => inRange(r, range)).sort((a, b) => b.doc_date.localeCompare(a.doc_date) || b.nr - a.nr);
+  const storn = shown.filter((r) => r.storno).length;
+  $('#archiveSummary').innerHTML = `
+    <div><small>Belege (${esc(range.label)})</small><strong>${shown.length - storn}${storn ? ` <span class="muted small">+ ${storn} storniert</span>` : ''}</strong></div>
+    <div><small>Summe</small><strong>${fmt(archiveSum(shown))}</strong></div>`;
+  $('#archiveEmpty').hidden = shown.length > 0;
+  $('#archivePdf').disabled = !shown.length;
+  $('#archiveList').innerHTML = shown.map((r) => `
+    <li data-archive-id="${r.id}" class="${r.storno ? 'storniert' : ''}">
+      <div class="main">
+        <div class="title">🔒 Nr. ${r.nr} · ${esc(r.supplier || 'ohne Lieferant')}${r.storno ? ' <span class="pill banned-pill">storniert</span>' : ''}${r.events.some((e) => e.kind === 'korrektur') ? ' <span class="pill">korrigiert</span>' : ''}</div>
+        <div class="meta">${fmtDate(r.doc_date)}${r.category ? ` · ${esc(r.category)}` : ''}${r.payment ? ` · ${ARCHIVE_PAY[r.payment]}` : ''}${r.file_type === 'application/pdf' ? ' · 📄 PDF' : ' · 🖼️ Foto'}</div>
+      </div>
+      <div class="right num">${r.amount != null ? fmt(r.amount) : '–'}</div>
+    </li>`).join('');
+}
+$('#archiveRange').addEventListener('change', () => renderArchive());
+$('#archiveList').addEventListener('click', (e) => {
+  const li = e.target.closest('[data-archive-id]');
+  const r = li && archiveCache?.find((x) => x.id === li.dataset.archiveId);
+  if (r) openArchiveDetail(r);
+});
+$$('[data-archive-file]').forEach((inp) => inp.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) openArchiveAdd(file);
+}));
+
+// neuen Beleg erfassen: Original bleibt unverändert (keine Verkleinerung), Texterkennung füllt die Felder vor
+function archiveFieldsHtml(r = {}) {
+  return `
+      <div class="row2">
+        <label>Belegdatum <input type="date" name="doc_date" required value="${esc(r.doc_date || todayIso())}"></label>
+        <label>Betrag (€) <input name="amount" inputmode="decimal" value="${r.amount != null ? String(r.amount).replace('.', ',') : ''}" placeholder="brutto, z. B. 45,90"></label>
+      </div>
+      <label>Lieferant / Geschäft <input name="supplier" maxlength="120" value="${esc(r.supplier || '')}" placeholder="z. B. Metro, Tankstelle"></label>
+      <div class="row2">
+        <label>Kategorie <select name="category">${ARCHIVE_CATS.map((c) => `<option ${c === (r.category || 'Sonstiges') ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        <label>Bezahlt mit <select name="payment">${Object.entries(ARCHIVE_PAY).map(([k, l]) => `<option value="${k}" ${k === (r.payment || '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      </div>
+      <label>Notiz <input name="note" maxlength="300" value="${esc(r.note || '')}" placeholder="optional, z. B. Ware für Regal 3"></label>`;
+}
+function openArchiveAdd(file) {
+  const url = URL.createObjectURL(file);
+  const isPdf = file.type === 'application/pdf';
+  openDialog({
+    title: '🧾 Beleg archivieren',
+    saveText: '🔒 Archivieren',
+    html: `
+      <div class="archive-preview">${isPdf ? `<span class="att-pdf">📄<small>${esc(file.name)}</small></span>` : `<img src="${url}" alt="Beleg">`}</div>
+      <div class="muted small">${esc(file.name || 'Foto')} · ${fmtSize(file.size)} · wird im Original gespeichert</div>
+      <div class="small scan-status busy" data-archive-status>Beleg wird gelesen …</div>
+      ${archiveFieldsHtml()}
+      <label class="check"><input type="checkbox" name="complete" required> Der Beleg ist <strong>vollständig und gut lesbar</strong> (alle Ecken, Datum, Betrag, Lieferant).</label>
+      <div class="hint">🔒 Nach dem Archivieren ist der Beleg gesperrt und kann nicht mehr geändert oder gelöscht werden – nur mit Begründung korrigiert oder storniert.</div>`,
+    onOpen: (body) => {
+      const status = $('[data-archive-status]', body);
+      if (file.size > Cloud.archive.MAX) { status.className = 'small scan-status warn'; status.textContent = '⚠️ Datei zu groß (max. 20 MB).'; return; }
+      readReceipt(file, (p) => { if (body.isConnected) status.textContent = `Beleg wird gelesen … ${p} %`; }).then((r) => {
+        if (!body.isConnected) return;
+        const found = [];
+        if (r.amount != null) { $('[name=amount]', body).value = r.amount.toLocaleString('de-DE', { minimumFractionDigits: 2 }); found.push('Betrag'); }
+        if (r.shop) { $('[name=supplier]', body).value = r.shop; found.push('Lieferant'); }
+        if (r.date) { $('[name=doc_date]', body).value = r.date; found.push('Datum'); }
+        if (r.category && CAT_TO_ARCHIVE[r.category]) $('[name=category]', body).value = CAT_TO_ARCHIVE[r.category];
+        status.className = 'small scan-status ' + (found.length ? 'ok' : 'warn');
+        status.textContent = found.length ? `✅ Erkannt: ${found.join(', ')} – bitte prüfen.` : 'Nichts sicher erkannt – bitte selbst eintragen.';
+      }).catch(() => { if (body.isConnected) { status.className = 'small scan-status warn'; status.textContent = 'Texterkennung hat nicht geklappt – bitte selbst eintragen.'; } });
+    },
+    onSave: async (d) => {
+      const res = await Cloud.archive.add(d, file); // Original-Datei, unverändert
+      URL.revokeObjectURL(url);
+      return { toast: `🔒 Beleg archiviert – Fingerabdruck ${res.sha256.slice(0, 12)}…` };
+    },
+  });
+}
+
+// Beleg ansehen: Bild, Daten, Fingerabdruck, Verlauf; prüfen, korrigieren, stornieren
+async function openArchiveDetail(r) {
+  const FIELD = { doc_date: 'Belegdatum', supplier: 'Lieferant', amount: 'Betrag', category: 'Kategorie', payment: 'Bezahlt mit', note: 'Notiz' };
+  const val = (k, v) => (v == null || v === '' ? '–' : k === 'amount' ? fmt(v) : k === 'doc_date' ? fmtDate(v) : k === 'payment' ? ARCHIVE_PAY[v] : esc(v));
+  openDialog({
+    title: `🔒 Beleg Nr. ${r.nr}`,
+    html: `
+      ${r.storno ? `<div class="archive-storno">🚫 Storniert am ${fmtDateTime(r.storno.at)} – Grund: ${esc(r.storno.reason)}</div>` : ''}
+      <div class="archive-preview" data-archive-preview><span class="muted small">Lade Beleg …</span></div>
+      <dl class="calc archive-meta">
+        ${Object.keys(FIELD).map((k) => `<dt>${FIELD[k]}</dt><dd>${val(k, r[k])}</dd>`).join('')}
+        <dt>Datei</dt><dd>${esc(r.file_name || '')} · ${fmtSize(r.file_size)}</dd>
+        <dt>Archiviert am</dt><dd>${fmtDateTime(r.archived_at)} <span class="muted small">(Server)</span></dd>
+      </dl>
+      <div class="hash-box"><small>Fingerabdruck (SHA-256)</small><code>${r.sha256}</code></div>
+      <div class="small" data-verify-result></div>
+      ${r.events.length ? `<div class="subhead">Verlauf</div><ul class="history">${r.events.map((e) => `<li><span>${fmtDateTime(e.at)} · ${e.kind === 'storno' ? '🚫 Storno' : '✏️ Korrektur'}${e.kind === 'korrektur'
+        ? `: ${Object.entries(e.changes || {}).map(([k, v]) => `${FIELD[k] || k} ${val(k, v[0])} → ${val(k, v[1])}`).join(', ')}` : ''} · Grund: ${esc(e.reason)}</span></li>`).join('')}</ul>` : ''}
+      <div class="archive-actions">
+        <button type="button" class="btn" data-verify>🔍 Echtheit prüfen</button>
+        ${r.storno ? '' : '<button type="button" class="btn" data-correct>✏️ Korrigieren</button><button type="button" class="btn danger-soft" data-storno>🚫 Stornieren</button>'}
+      </div>`,
+    onSave: async () => ({ toast: '' }),
+    onOpen: (body) => {
+      body.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-verify]')) {
+          const out = $('[data-verify-result]', body);
+          out.textContent = 'Prüfe …';
+          try {
+            const v = await Cloud.archive.verify(r);
+            out.className = 'small ' + (v.ok ? 'verify-ok' : 'verify-bad');
+            out.textContent = v.ok ? '✅ Unverändert – die gespeicherte Datei passt genau zum Fingerabdruck vom Archivieren.' : `❌ Achtung: Die Datei passt NICHT zum Fingerabdruck (${v.sha256.slice(0, 12)}…).`;
+          } catch (err) { out.className = 'small verify-bad'; out.textContent = err.message; }
+        }
+        if (e.target.closest('[data-correct]')) { dlg.close(); openArchiveCorrect(r); }
+        if (e.target.closest('[data-storno]')) {
+          const reason = window.prompt(`Beleg Nr. ${r.nr} stornieren – warum? (Pflicht)\n\nDer Beleg bleibt im Archiv und im PDF erhalten, zählt aber nicht mehr zur Summe.`, '');
+          if (reason == null) return;
+          try { await Cloud.archive.storno(r.id, reason); dlg.close(); toast('🚫 Storniert – steht mit Grund im Verlauf'); render(); }
+          catch (err) { toast(err.message); }
+        }
+      });
+    },
+  });
+  $('#dlgForm button[type=submit]').hidden = true;
+  $('#dlgCancel').textContent = 'Schließen';
+  try {
+    const url = await Cloud.archive.fileUrl(r.file_path);
+    const box = $('#dlgBody [data-archive-preview]');
+    if (box) box.innerHTML = r.file_type === 'application/pdf' ? `<a class="btn small" href="${esc(url)}" target="_blank" rel="noopener">📄 PDF-Beleg öffnen</a>`
+      : `<a href="${esc(url)}" target="_blank" rel="noopener"><img src="${esc(url)}" alt="Beleg Nr. ${r.nr}"></a>`;
+  } catch { /* ohne Vorschau */ }
+}
+function openArchiveCorrect(r) {
+  openDialog({
+    title: `✏️ Beleg Nr. ${r.nr} korrigieren`,
+    saveText: 'Korrektur speichern',
+    html: `
+      <div class="hint">Das Original bleibt unverändert erhalten. Die Korrektur wird mit Datum und Begründung im Verlauf und im PDF gezeigt.</div>
+      ${archiveFieldsHtml(r)}
+      <label>✍️ Begründung <span class="muted">(Pflicht)</span><input name="reason" required minlength="3" maxlength="300" placeholder="z. B. Betrag falsch abgelesen"></label>`,
+    onSave: async (d) => {
+      await Cloud.archive.correct(r.id, d, d.reason);
+      return { toast: '✏️ Korrigiert – Original bleibt erhalten' };
+    },
+  });
+}
+
+// ---------- PDF (auf dem Handy erzeugt – die Belege verlassen dafür nicht das Gerät) ----------
+let jspdfReady = null;
+function loadJsPdf() {
+  jspdfReady ||= new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = 'vendor/jspdf/jspdf.umd.min.js';
+    el.onload = () => resolve(window.jspdf.jsPDF);
+    el.onerror = () => { jspdfReady = null; reject(new Error('PDF-Erstellung konnte nicht geladen werden.')); };
+    document.head.appendChild(el);
+  });
+  return jspdfReady;
+}
+// Standard-Schrift im PDF kann keine Emojis/Pfeile – ersetzen
+const pdfText = (s) => String(s ?? '').replace(/→/g, '->').replace(/[^\x20-\x7E -ÿ€„“”‚‘’–—…•]/gu, '');
+const eurPdf = (n) => (n == null ? '-' : pdfText(fmt(n).replace(/ /g, ' ')));
+async function blobToJpeg(blob, maxSide = 2000) {
+  const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  return { data: c.toDataURL('image/jpeg', 0.88), w: c.width, h: c.height };
+}
+async function pdfToJpegs(blob) {
+  if (!pdfjsLib) {
+    pdfjsLib = await import(new URL('vendor/pdfjs/pdf.min.mjs', location.href).href);
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('vendor/pdfjs/pdf.worker.min.mjs', location.href).href;
+  }
+  const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
+  const out = [];
+  for (let n = 1; n <= Math.min(doc.numPages, 10); n++) {
+    const page = await doc.getPage(n);
+    const vp = page.getViewport({ scale: 1.6 });
+    const c = document.createElement('canvas');
+    c.width = vp.width; c.height = vp.height;
+    await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    out.push({ data: c.toDataURL('image/jpeg', 0.88), w: c.width, h: c.height });
+  }
+  return out;
+}
+const PDF_FIELD = { doc_date: 'Belegdatum', supplier: 'Lieferant', amount: 'Betrag', category: 'Kategorie', payment: 'Bezahlt mit', note: 'Notiz' };
+const pdfVal = (k, v) => (v == null || v === '' ? '-' : k === 'amount' ? eurPdf(v) : k === 'doc_date' ? fmtDate(v) : k === 'payment' ? ARCHIVE_PAY[v] : String(v));
+async function buildArchivePdf(list, range, onProgress = () => {}) {
+  const JsPDF = await loadJsPdf();
+  const doc = new JsPDF({ unit: 'mm', format: 'a4' });
+  const W = 210, M = 14;
+  const who = `${state.me.user.name} (${state.me.user.email})`;
+  const created = new Date().toLocaleString('de-DE');
+  // Deckblatt + Liste
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(18);
+  doc.text('Belegarchiv', M, 20);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+  const valid = list.filter((r) => !r.storno);
+  const lines = [`Zeitraum: ${range.label}`, `Erstellt am ${created} von ${who}`,
+    `Belege: ${valid.length}${list.length > valid.length ? ` (zusätzlich ${list.length - valid.length} storniert)` : ''} · Summe (ohne Stornos): ${eurPdf(archiveSum(list))}`];
+  lines.forEach((l, i) => doc.text(pdfText(l), M, 28 + i * 5.5));
+  doc.setDrawColor(200, 120, 0); doc.setFillColor(255, 246, 224);
+  const disclaimer = 'Hinweis: Erstellt mit einer privat entwickelten App (Haushaltsbuch Kantarci) - keine geprüfte GoBD-Software, keine Gewähr für Vollständigkeit, Richtigkeit oder Anerkennung durch das Finanzamt. Die Originaldateien liegen unverändert im Archiv; der SHA-256-Fingerabdruck jeder Datei steht auf der jeweiligen Belegseite. Korrekturen und Stornos sind mit Datum und Begründung vermerkt, die Originalwerte bleiben erhalten.';
+  const dl = doc.splitTextToSize(disclaimer, W - 2 * M - 6);
+  doc.rect(M, 46, W - 2 * M, dl.length * 4.2 + 5, 'FD');
+  doc.setFontSize(8.5); doc.text(dl, M + 3, 51);
+  // Tabelle
+  const cols = [['Nr.', 12], ['Datum', 20], ['Lieferant', 46], ['Kategorie', 34], ['Bezahlt', 20], ['Betrag', 24], ['Status', 26]];
+  let y = 46 + dl.length * 4.2 + 14;
+  const head = () => {
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
+    let x = M; cols.forEach(([t, w]) => { doc.text(t, t === 'Betrag' ? x + w - 2 : x, y, t === 'Betrag' ? { align: 'right' } : undefined); x += w; });
+    doc.setDrawColor(150); doc.line(M, y + 1.5, W - M, y + 1.5); y += 6; doc.setFont('helvetica', 'normal');
+  };
+  head();
+  const sorted = [...list].sort((a, b) => a.doc_date.localeCompare(b.doc_date) || a.nr - b.nr);
+  for (const r of sorted) {
+    if (y > 280) { doc.addPage(); y = 18; head(); }
+    const cells = [String(r.nr), fmtDate(r.doc_date), r.supplier || '-', r.category || '-', ARCHIVE_PAY[r.payment] || '-', eurPdf(r.amount),
+      r.storno ? 'storniert' : r.events.length ? 'korrigiert' : 'ok'];
+    let x = M;
+    cells.forEach((c, i) => {
+      const w = cols[i][1];
+      const t = doc.splitTextToSize(pdfText(c), w - 2)[0] || '';
+      if (cols[i][0] === 'Betrag') doc.text(t, x + w - 2, y, { align: 'right' }); else doc.text(t, x, y);
+      x += w;
+    });
+    y += 5.2;
+  }
+  doc.setDrawColor(150); doc.line(M, y - 2, W - M, y - 2);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Summe (ohne Stornos)', M, y + 3); doc.text(eurPdf(archiveSum(list)), M + 156 - 2, y + 3, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  // je Beleg eine Seite (PDF-Belege: je Seite eine)
+  let i = 0;
+  for (const r of sorted) {
+    onProgress(++i, sorted.length);
+    let images = [];
+    let problem = '';
+    try {
+      const blob = await Cloud.archive.fileBlob(r.file_path);
+      images = r.file_type === 'application/pdf' ? await pdfToJpegs(blob) : [await blobToJpeg(blob)];
+    } catch { problem = r.file_type === 'image/heic' ? 'HEIC-Bild kann hier nicht dargestellt werden - Original liegt unverändert im Archiv.' : 'Datei konnte nicht geladen werden - Original liegt im Archiv.'; }
+    (images.length ? images : [null]).forEach((img, k) => {
+      doc.addPage();
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(12);
+      doc.text(pdfText(`Beleg Nr. ${r.nr}${images.length > 1 ? ` (Seite ${k + 1}/${images.length})` : ''} - ${r.supplier || 'ohne Lieferant'} - ${fmtDate(r.doc_date)} - ${eurPdf(r.amount)}`), M, 16);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
+      const info = [
+        `Kategorie: ${r.category || '-'} · Bezahlt mit: ${ARCHIVE_PAY[r.payment] || '-'}${r.note ? ` · Notiz: ${r.note}` : ''}`,
+        `Datei: ${r.file_name} (${fmtSize(r.file_size)}, ${r.file_type}) · archiviert am ${fmtDateTime(r.archived_at)} (Server)`,
+        `SHA-256: ${r.sha256}`,
+        ...r.events.map((e) => `${e.kind === 'storno' ? 'STORNO' : 'Korrektur'} am ${fmtDateTime(e.at)}: ${e.kind === 'korrektur' ? Object.entries(e.changes || {}).map(([f, v]) => `${PDF_FIELD[f] || f} ${pdfVal(f, v[0])} -> ${pdfVal(f, v[1])}`).join(', ') + ' · ' : ''}Grund: ${e.reason}`),
+      ];
+      let yy = 22;
+      for (const l of info) { const ls = doc.splitTextToSize(pdfText(l), W - 2 * M); doc.text(ls, M, yy); yy += ls.length * 3.8; }
+      if (r.storno) { doc.setTextColor(180, 0, 0); doc.setFont('helvetica', 'bold'); doc.text('STORNIERT - zählt nicht zur Summe', M, yy + 1); doc.setTextColor(0); doc.setFont('helvetica', 'normal'); yy += 5; }
+      if (img) {
+        const top = yy + 3, maxW = W - 2 * M, maxH = 287 - top;
+        const s = Math.min(maxW / img.w, maxH / img.h);
+        doc.addImage(img.data, 'JPEG', M + (maxW - img.w * s) / 2, top, img.w * s, img.h * s);
+      } else { doc.text(pdfText(problem), M, yy + 6); }
+    });
+  }
+  // Fußzeile
+  const n = doc.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p); doc.setFontSize(7.5); doc.setTextColor(120);
+    doc.text(pdfText(`Belegarchiv · ${range.label} · erstellt ${created} · Seite ${p}/${n} · privat entwickelte App, keine geprüfte GoBD-Software`), W / 2, 292, { align: 'center' });
+    doc.setTextColor(0);
+  }
+  return doc;
+}
+$('#archivePdf').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const range = archiveRange();
+  const list = (archiveCache || []).filter((r) => inRange(r, range));
+  if (!list.length) { toast('Keine Belege in diesem Zeitraum.'); return; }
+  btn.disabled = true;
+  const label = btn.textContent;
+  try {
+    const doc = await buildArchivePdf(list, range, (i, n) => { btn.textContent = `PDF wird erstellt … ${i}/${n}`; });
+    doc.save(`Belegarchiv_${range.label.replace(/[^\wäöüÄÖÜß]+/g, '_')}.pdf`);
+    toast('📄 PDF erstellt – bitte selbst sichern (z. B. in Dateien oder per E-Mail an dich)');
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; btn.textContent = label; }
+});
+// Vorlage für die Verfahrensdokumentation – zum Ausfüllen und mit dem Steuerberater abstimmen
+$('#archiveDoc').addEventListener('click', async () => {
+  try {
+    const JsPDF = await loadJsPdf();
+    const doc = new JsPDF({ unit: 'mm', format: 'a4' });
+    const W = 210, M = 18;
+    let y = 20;
+    const para = (text, { bold = false, size = 10, gap = 2.5 } = {}) => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size);
+      const ls = doc.splitTextToSize(pdfText(text), W - 2 * M);
+      for (const l of ls) { if (y > 280) { doc.addPage(); y = 20; } doc.text(l, M, y); y += size * 0.45; }
+      y += gap;
+    };
+    para('Verfahrensdokumentation zum ersetzenden Scannen von Belegen (Vorlage)', { bold: true, size: 14, gap: 4 });
+    para('Wichtig: Dies ist eine unverbindliche Vorlage ohne Gewähr. Bitte mit dem Steuerberater durchgehen, anpassen und unterschreiben. Erst nach Freigabe Papierbelege vernichten.', { size: 9, gap: 5 });
+    const blocks = [
+      ['1. Allgemeines', `Betrieb: ______________________________   Inhaber/in: ______________________________\nAnschrift: ____________________________________________________________\nSteuerberater/in: _______________________   gültig ab: ____________\nNutzerkonto in der App: ${state.me.user.name} (${state.me.user.email})`],
+      ['2. Anwendungsbereich', 'Erfasst werden eingehende Papierbelege des Betriebs (Kassenbons, Quittungen, Rechnungen). Nicht erfasst werden: ______________________ (z. B. Belege, die im Original aufbewahrt werden müssen).'],
+      ['3. Verantwortlich', 'Für das Erfassen, die Kontrolle und die Vernichtung der Papierbelege ist verantwortlich: ______________________. Vertretung: ______________________.'],
+      ['4. Ablauf', 'a) Belege werden zeitnah, spätestens innerhalb von ___ Tagen nach Eingang, mit der App "Haushaltsbuch Kantarci" (Bereich Belege-Archiv) fotografiert oder als Datei übernommen.\nb) Das Foto zeigt den ganzen Beleg, vollständig und gut lesbar (alle Ecken, Datum, Betrag, Aussteller). Die Datei wird im Original gespeichert (keine Verkleinerung).\nc) Belegdatum, Lieferant, Betrag, Kategorie und Zahlungsart werden erfasst und vor dem Speichern mit dem Papierbeleg verglichen; die Vollständigkeit wird bestätigt.\nd) Beim Speichern berechnet die App einen SHA-256-Fingerabdruck der Datei; der Zeitpunkt der Archivierung wird vom Server gesetzt. Jeder Beleg erhält eine laufende Nummer.\ne) Danach ist der Beleg gesperrt: Datei und Daten können nicht geändert oder gelöscht werden. Fehler werden als Korrektur mit Begründung erfasst, falsche Belege mit Begründung storniert; die Originalwerte bleiben erhalten.\nf) Nach erfolgreicher Erfassung und Sichtkontrolle wird der Papierbeleg ___________________ (z. B. nach Ablauf des Monats / nach Freigabe durch den Steuerberater) vernichtet.'],
+      ['5. Technik und Speicherung', 'Die Dateien und Daten werden bei Supabase (Server in Frankfurt) gespeichert. Die Datenbank erlaubt für Archiv-Belege nur das Hinzufügen und Ansehen, nicht das Ändern oder Löschen. Die App ist privat entwickelt und keine zertifizierte Software. Zur Sicherung wird mindestens ___________ (z. B. monatlich) ein PDF mit allen Belegen des Zeitraums erzeugt und an folgendem Ort zusätzlich gespeichert: ______________________.'],
+      ['6. Aufbewahrung und Zugriff', 'Die Belege werden für die gesetzliche Frist aufbewahrt (für Buchungsbelege in der Regel 8 Jahre; bitte mit dem Steuerberater prüfen). Bei einer Prüfung werden die PDF-Dateien und auf Wunsch die Originaldateien zur Verfügung gestellt.'],
+      ['7. Kontrollen', 'Regelmäßig (z. B. monatlich) wird die Vollständigkeit geprüft und stichprobenartig mit "Echtheit prüfen" kontrolliert, ob die gespeicherten Dateien unverändert sind. Ergebnis und Datum werden notiert: ______________________.'],
+      ['8. Datenschutz und Haftung', 'Die App bietet keinen besonderen Datenschutz (keine Ende-zu-Ende-Verschlüsselung, kein Vertrag zur Auftragsverarbeitung). Es werden keine Kundendaten oder besonders schutzwürdigen Daten gespeichert. Die Nutzung erfolgt auf eigene Gefahr; der Betreiber der App übernimmt keine Haftung.'],
+      ['9. Unterschrift', '\nOrt, Datum: ______________________     Unterschrift: ______________________'],
+    ];
+    for (const [h, t] of blocks) { para(h, { bold: true, size: 11, gap: 1 }); t.split('\n').forEach((l) => para(l, { gap: 1.2 })); y += 2; }
+    doc.save('Verfahrensdokumentation_Vorlage.pdf');
+    toast('📝 Vorlage erstellt – bitte ausfüllen und mit dem Steuerberater abstimmen');
+  } catch (err) { toast(err.message); }
+});
 
 // Druckbarer Nachweis über alle Jahre (im Browser „Als PDF speichern“)
 function openZakatReport(z) {

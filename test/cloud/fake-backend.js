@@ -24,7 +24,7 @@ module.exports = async function createBackend(setupSql) {
     };
     const p = lock.then(run, run); lock = p.catch(() => {}); return p;
   };
-  const ident = (s) => { if (!/^[a-z_]+$/.test(s)) throw new Error('bad ident ' + s); return s; };
+  const ident = (s) => { if (!/^[a-z_][a-z0-9_]*$/.test(s)) throw new Error('bad ident ' + s); return s; };
   const cols = (c) => (c.trim() === '*' ? '*' : c.split(',').map((x) => ident(x.trim())).join(', '));
   const sess = (u) => ({ access_token: 't', user: { id: u.id, email: u.email, user_metadata: u.meta } });
   const err = (e) => ({ data: null, error: { message: e.message, code: e.code } });
@@ -132,6 +132,12 @@ module.exports = async function createBackend(setupSql) {
           }),
           error: null,
         };
+      }
+      case 'download': {
+        const r = await as(op.uid, () => pg.query('select name from storage.objects where bucket_id = $1 and name = $2', [op.bucket, op.path]));
+        const f = files.get(op.bucket + '/' + op.path);
+        if (!r.rows.length || !f) return { data: null, error: { message: 'Object not found' } };
+        return { data: { type: f.type, b64: f.b64 }, error: null };
       }
       default: throw new Error('unknown op ' + op.kind);
     }

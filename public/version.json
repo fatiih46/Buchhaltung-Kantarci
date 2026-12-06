@@ -1,6 +1,8 @@
 {
-  "version": "2026.11.29.4",
+  "version": "2026.12.06",
   "notes": [
-    "📉 Schulden übersichtlicher: oben nur noch, was du noch zahlen musst bzw. zurückbekommst; ganz bezahlte Schulden sind ausgeblendet (unten „erledigte anzeigen“)."
+    "🧾 Neu: Belege-Archiv (z. B. für einen Laden) – Bons im Original speichern, danach gesperrt, mit Fingerabdruck und „Echtheit prüfen“; Korrektur/Storno nur mit Begründung.",
+    "📄 PDF herunterladen (Monat, Quartal, Jahr) für den Steuerberater + Vorlage für die Verfahrensdokumentation.",
+    "⚠️ Nutzungsbedingungen ergänzt (Datenschutz, geschäftliche Nutzung) – bitte einmal neu bestätigen."
   ]
 }
