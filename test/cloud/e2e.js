@@ -85,7 +85,7 @@ function staticServer() {
   await fatih.check('#noticeAccept');
   await fatih.click('#noticeOk');
   await fatih.waitForSelector('#app:not([hidden])');
-  assert.ok(backend.users.get('fatih@example.com').meta.accepted_terms_v2, 'Zustimmung gespeichert');
+  assert.ok(backend.users.get('fatih@example.com').meta.accepted_terms_v3, 'Zustimmung gespeichert');
   assert.equal(await fatih.isVisible('#noticeDlg'), false, 'nach der Registrierung nicht noch einmal');
   const me = await api(fatih, 'GET', '/api/me');
   assert.equal(me.household.name, 'Familie Kantarci');
@@ -209,15 +209,15 @@ function staticServer() {
   await shot(fatih, 'cloud-15-nutzer-uebersicht.png');
   await go(fatih, 'overview');
   // bestehendes Konto ohne Zustimmung (neue Bedingungen): einmal akzeptieren – oder ablehnen und abmelden
-  const resetTerms = () => frau.evaluate(() => { const s = JSON.parse(localStorage.getItem('fake-sb-session')); s.user.user_metadata.accepted_terms_v2 = null; localStorage.setItem('fake-sb-session', JSON.stringify(s)); Object.keys(localStorage).filter((k) => k.startsWith('nutzungsbedingungen-')).forEach((k) => localStorage.setItem(k, '0')); });
-  backend.users.get('frau@example.com').meta.accepted_terms_v2 = null;
+  const resetTerms = () => frau.evaluate(() => { const s = JSON.parse(localStorage.getItem('fake-sb-session')); s.user.user_metadata.accepted_terms_v3 = null; localStorage.setItem('fake-sb-session', JSON.stringify(s)); Object.keys(localStorage).filter((k) => k.startsWith('nutzungsbedingungen-')).forEach((k) => localStorage.setItem(k, '0')); });
+  backend.users.get('frau@example.com').meta.accepted_terms_v3 = null;
   await resetTerms();
   await frau.reload();
   await frau.waitForSelector('#noticeDlg[open]');
   assert.match(await frau.textContent('#noticeCancel'), /Ablehnen und abmelden/);
   await frau.click('#noticeCancel');
   await frau.waitForSelector('#auth:not([hidden])');
-  assert.equal(backend.users.get('frau@example.com').meta.accepted_terms_v2, null, 'abgelehnt -> nicht gespeichert');
+  assert.equal(backend.users.get('frau@example.com').meta.accepted_terms_v3, null, 'abgelehnt -> nicht gespeichert');
   await frau.fill('#loginForm [name=email]', 'frau@example.com');
   await frau.fill('#loginForm [name=password]', 'geheim456');
   await frau.click('#loginForm button[type=submit]');
@@ -226,7 +226,7 @@ function staticServer() {
   await frau.click('#noticeOk');
   await frau.waitForFunction(() => !document.querySelector('#noticeDlg').open);
   await frau.waitForTimeout(300);
-  assert.ok(backend.users.get('frau@example.com').meta.accepted_terms_v2, 'gespeichert');
+  assert.ok(backend.users.get('frau@example.com').meta.accepted_terms_v3, 'gespeichert');
   await frau.reload();
   await frau.waitForSelector('#app:not([hidden])');
   await frau.waitForTimeout(300);
@@ -804,6 +804,110 @@ ${dd}      17:12
   await fatih.evaluate(() => { state.kosten = 'fix'; state.tab = 'overview'; switchTab('overview'); });
   await frau.evaluate(() => { state.kosten = 'fix'; state.tab = 'overview'; switchTab('overview'); });
 
+  // ---------- 6i. 🧾 Belege-Archiv: Hinweise bestätigen, Original speichern, gesperrt, prüfen, korrigieren, stornieren, PDF ----------
+  const monthBeforeArchive = await fatih.evaluate(() => state.month);
+  await fatih.evaluate((m) => { state.month = m; }, curYm);
+  await go(fatih, 'archiv');
+  await fatih.waitForSelector('#archiveDlg[open]');
+  assert.match(await fatih.textContent('#archiveDlg'), /keine geprüfte GoBD-Software/);
+  assert.match(await fatih.textContent('#archiveDlg'), /Datenschutz – kein besonderer Schutz/);
+  assert.equal(await fatih.isDisabled('#archiveOk'), true, 'erst nach dem Häkchen');
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-39-archiv-hinweis.png');
+  await fatih.check('#archiveAccept');
+  await fatih.click('#archiveOk');
+  await fatih.waitForSelector('#archiveDlg', { state: 'hidden' });
+  assert.ok(backend.users.get('fatih@example.com').meta.accepted_archive_v1, 'Bestätigung gespeichert');
+  await fatih.waitForSelector('section[data-view=archiv] .archive-warn');
+  // Bon als Bild (hier: Bildschirmfoto eines Kassenbons)
+  const archBonPage = await browser.newPage({ viewport: { width: 420, height: 520 } });
+  await archBonPage.setContent(`<body style="font:22px monospace;padding:30px;background:#fff">METRO Cash &amp; Carry<br>Hauptstr. 1<br><br>Mehl 25kg 18,90<br>Oel 10l 27,00<br><br>SUMME EUR 45,90<br><br>${dd} 10:12</body>`);
+  const archPng = await archBonPage.screenshot({ type: "png" });
+  await archBonPage.close();
+  await fatih.setInputFiles('section[data-view=archiv] input[data-archive-file]:not([capture])', { name: 'metro.png', mimeType: 'image/png', buffer: archPng });
+  await fatih.waitForSelector('#dlg[open] [name=supplier]');
+  await fatih.waitForFunction(() => !document.querySelector('[data-archive-status]').classList.contains('busy'), null, { timeout: 60000 });
+  await fatih.fill('#dlgBody [name=doc_date]', `${curYm}-05`);
+  await fatih.fill('#dlgBody [name=supplier]', 'Metro');
+  await fatih.fill('#dlgBody [name=amount]', '45,90');
+  await fatih.selectOption('#dlgBody [name=category]', 'Wareneinkauf');
+  await fatih.selectOption('#dlgBody [name=payment]', 'karte');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForTimeout(200);
+  assert.equal(await fatih.isVisible('#dlg[open]'), true, 'ohne „vollständig und lesbar“ kein Speichern');
+  await fatih.check('#dlgBody [name=complete]');
+  await fatih.waitForTimeout(200);
+  await shot(fatih, 'cloud-40-archiv-erfassen.png');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.waitForFunction(() => document.querySelector('#toast').textContent.includes('archiviert'));
+  await fatih.waitForFunction(() => document.querySelector('#archiveList')?.textContent.includes('Nr. 1 · Metro'));
+  const row = (await backend.pg.query('select * from public.archive_receipts')).rows[0];
+  assert.equal(Number(row.file_size), archPng.length, 'Original-Größe – nicht verkleinert');
+  assert.equal(row.sha256, require('crypto').createHash('sha256').update(archPng).digest('hex'), 'Fingerabdruck stimmt');
+  assert.equal(Number(row.amount), 45.9);
+  // ansehen + Echtheit prüfen
+  await fatih.click('#archiveList li[data-archive-id]');
+  await fatih.waitForSelector('#dlg[open] [data-verify]');
+  await fatih.click('#dlgBody [data-verify]');
+  await fatih.waitForFunction(() => document.querySelector('[data-verify-result]').textContent.includes('Unverändert'));
+  await fatih.waitForSelector('#dlgBody [data-archive-preview] img');
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-41-archiv-beleg.png');
+  // korrigieren: nur mit Begründung, Original bleibt
+  await fatih.click('#dlgBody [data-correct]');
+  await fatih.waitForSelector('#dlg[open] [name=reason]');
+  await fatih.fill('#dlgBody [name=amount]', '49,90');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForTimeout(200);
+  assert.equal(await fatih.isVisible('#dlg[open]'), true, 'ohne Begründung keine Korrektur');
+  await fatih.fill('#dlgBody [name=reason]', 'Betrag falsch abgelesen');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.waitForFunction(() => /49,90/.test(document.querySelector('#archiveList').textContent));
+  assert.equal(Number((await backend.pg.query('select amount from public.archive_receipts')).rows[0].amount), 45.9, 'Original unverändert');
+  // zweiter Beleg: PDF-Rechnung, danach stornieren
+  await fatih.setInputFiles('section[data-view=archiv] input[data-archive-file]:not([capture])', { name: 'rechnung.pdf', mimeType: 'application/pdf', buffer: invoicePdf });
+  await fatih.waitForSelector('#dlg[open] [name=supplier]');
+  await fatih.waitForFunction(() => /Erkannt|Nichts|nicht geklappt/.test(document.querySelector('[data-archive-status]').textContent), null, { timeout: 60000 });
+  assert.equal(await fatih.inputValue('#dlgBody [name=amount]'), '72,40', 'Betrag aus der PDF-Rechnung');
+  assert.equal(await fatih.inputValue('#dlgBody [name=category]'), 'Fahrzeug & Tanken');
+  await fatih.fill('#dlgBody [name=doc_date]', `${curYm}-06`);
+  await fatih.check('#dlgBody [name=complete]');
+  await fatih.click('#dlgForm button[type=submit]');
+  await fatih.waitForSelector('#dlg', { state: 'hidden' });
+  await fatih.waitForFunction(() => document.querySelector('#archiveList')?.textContent.includes('Nr. 2'));
+  await fatih.click('#archiveList li[data-archive-id]:has-text("Nr. 2")');
+  await fatih.waitForSelector('#dlg[open] [data-storno]');
+  fatih.once('dialog', (d) => d.accept('doppelt erfasst'));
+  await fatih.click('#dlgBody [data-storno]');
+  await fatih.waitForFunction(() => document.querySelector('#archiveList li.storniert'));
+  assert.match(await fatih.textContent('#archiveSummary'), /1\s*\+ 1 storniert/);
+  assert.match(await fatih.textContent('#archiveSummary'), /49,90/, 'Storno zählt nicht zur Summe');
+  assert.equal((await backend.pg.query('select count(*)::int n from public.archive_receipts')).rows[0].n, 2, 'storniert bleibt im Archiv');
+  await fatih.waitForTimeout(250);
+  await shot(fatih, 'cloud-42-archiv-liste.png', true);
+  // PDF herunterladen
+  const [pdfDl] = await Promise.all([fatih.waitForEvent('download', { timeout: 60000 }), fatih.click('#archivePdf')]);
+  const pdfBuf = require('fs').readFileSync(await pdfDl.path());
+  if (OUT) require('fs').writeFileSync(path.join(OUT, 'Belegarchiv-Beispiel.pdf'), pdfBuf);
+  assert.equal(pdfBuf.slice(0, 4).toString(), '%PDF');
+  const pdfStr = pdfBuf.toString('latin1');
+  assert.ok(pdfStr.includes('Belegarchiv') && pdfStr.includes('Metro') && pdfStr.includes(row.sha256), 'Liste, Lieferant und Fingerabdruck im PDF');
+  assert.ok(pdfStr.includes('keine gepr'), 'Hinweis im PDF');
+  assert.ok((pdfStr.match(/\/Type \/Page\b/g) || []).length >= 3, 'Deckblatt + je Beleg eine Seite');
+  assert.match(pdfDl.suggestedFilename(), /^Belegarchiv_.*\.pdf$/);
+  const [docDl] = await Promise.all([fatih.waitForEvent('download'), fatih.click('#archiveDoc')]);
+  assert.equal(require('fs').readFileSync(await docDl.path()).slice(0, 4).toString(), '%PDF');
+  if (OUT) require('fs').copyFileSync(await docDl.path(), path.join(OUT, 'Verfahrensdokumentation-Vorlage.pdf'));
+  assert.equal(docDl.suggestedFilename(), 'Verfahrensdokumentation_Vorlage.pdf');
+  // privat: die Partnerin sieht nichts davon
+  assert.deepEqual(await frau.evaluate(() => Cloud.archive.list()), []);
+  // Kachel auf der Startseite
+  await go(fatih, 'overview');
+  await fatih.waitForFunction(() => /1 Beleg/.test(document.querySelector('#tiles [data-tile=archiv]')?.textContent || ''));
+  await fatih.evaluate((m) => { state.month = m; render(); }, monthBeforeArchive);
+
   // ---------- 7. Zweites Gerät von Fatih: gleichzeitige Änderungen gehen nicht verloren ----------
   const handy = await newPage('handy');
   await handy.fill('#loginForm [name=email]', 'FATIH@example.com');
@@ -829,7 +933,8 @@ ${dd}      17:12
   // ---------- 8. Ausgabe mit Belegen löschen -> Dateien weg; Fremdschlüssel greifen ----------
   await api(fatih, 'DELETE', `/api/entries/${lidl.id}`);
   await fatih.waitForTimeout(300);
-  assert.equal([...backend.files.values()].filter(Boolean).length, 0, 'Belege im Storage gelöscht');
+  assert.equal([...backend.files.entries()].filter(([k, v]) => v && k.startsWith('belege/')).length, 0, 'Belege im Storage gelöscht');
+  assert.equal([...backend.files.entries()].filter(([k, v]) => v && k.startsWith('archiv/')).length, 2, 'Archiv-Belege bleiben (nie löschbar)');
   const { db: fdb, version } = await userDb('fatih@example.com');
   assert.equal(fdb.exec("select count(*) from debt_payments where debt_id not in (select id from debts)")[0].values[0][0], 0, 'Zahlungen der gelöschten Schuld mitgelöscht');
   assert.equal(fdb.exec('select count(*) from attachments')[0].values[0][0], 0);
@@ -974,6 +1079,8 @@ Geg. EC-Karte         7,67
 </pre></body>`);
   const bonPng = await bonPage.screenshot();
   await bonPage.close();
+  // gemeinsame Budgets gelten ab dem aktuellen Monat – den oben einstellen (unabhängig vom heutigen Datum)
+  await fatih.evaluate((m) => { state.month = m; }, curYm);
   await fatih.click('#fab');
   await fatih.waitForSelector('#quickDlg[open]');
   const [chooser] = await Promise.all([fatih.waitForEvent('filechooser'), fatih.click('[data-qa=scan]')]);

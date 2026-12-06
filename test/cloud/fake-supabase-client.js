@@ -46,6 +46,12 @@
             upload: async (path, file, opts) => call({ kind: 'upload', uid: uid(), bucket, path, type: opts.contentType, b64: await toB64(file) }),
             remove: (paths) => call({ kind: 'remove', uid: uid(), bucket, paths }),
             createSignedUrls: (paths) => call({ kind: 'signedUrls', uid: uid(), bucket, paths }),
+            // wie supabase-js: Datei als Blob
+            download: async (path) => {
+              const r = await call({ kind: 'download', uid: uid(), bucket, path });
+              if (r.error) return r;
+              return { data: new Blob([Uint8Array.from(atob(r.data.b64), (c) => c.charCodeAt(0))], { type: r.data.type }), error: null };
+            },
           }),
         },
       };

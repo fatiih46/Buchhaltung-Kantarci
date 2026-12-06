@@ -202,6 +202,29 @@ const assert = require('assert/strict');
   await assert.rejects(as(B, `update public.activity set text = 'anders'`), /permission denied/, 'Verlauf bleibt dokumentiert');
   await assert.rejects(as(B, `delete from public.activity`), /permission denied/);
   await as(A, `select public.mark_activity_seen()`);
+  // 🧾 Belege-Archiv: nur hinzufügen und ansehen – nie ändern oder löschen (auch nicht der Besitzer)
+  const H = 'a'.repeat(64);
+  await as(B, `insert into storage.objects (bucket_id, name) values ('archiv', $1)`, [`${B}/2026/bon1.jpg`]);
+  const rid = (await as(B, `insert into public.archive_receipts (doc_date, supplier, amount, file_path, file_type, file_size, sha256, archived_at, user_id)
+    values ('2026-11-20', 'Metro', 45.90, $1, 'image/jpeg', 1234, $2, '2001-01-01', $3) returning id, archived_at, user_id`, [`${B}/2026/bon1.jpg`, H, A]))[0];
+  assert.equal(rid.user_id, B, 'Person setzt der Server');
+  assert.ok(new Date(rid.archived_at).getFullYear() >= 2025, 'Zeitpunkt setzt der Server, nicht das Handy');
+  await assert.rejects(as(B, `insert into public.archive_receipts (doc_date, file_path, file_type, file_size, sha256) values ('2026-11-20', $1, 'image/jpeg', 1, $2)`, [`${A}/fremd.jpg`, H]), /eigenen Ordner/);
+  await assert.rejects(as(B, `insert into public.archive_receipts (doc_date, file_path, file_type, file_size, sha256) values ('2026-11-20', $1, 'image/jpeg', 1, 'kein-hash')`, [`${B}/x.jpg`]), /sha256_check/);
+  await assert.rejects(as(B, `update public.archive_receipts set amount = 1 where id = $1`, [rid.id]), /permission denied/, 'nicht änderbar');
+  await assert.rejects(as(B, `delete from public.archive_receipts where id = $1`, [rid.id]), /permission denied/, 'nicht löschbar');
+  assert.equal((await as(A, `select 1 from public.archive_receipts where id = $1`, [rid.id])).length, 0, 'privat – auch nicht für den Partner');
+  assert.equal((await as(B, `delete from storage.objects where name = $1 returning 1`, [`${B}/2026/bon1.jpg`])).length, 0, 'Datei nicht löschbar');
+  assert.equal((await as(A, `select 1 from storage.objects where name = $1`, [`${B}/2026/bon1.jpg`])).length, 0, 'Datei privat');
+  assert.equal((await as(B, `select 1 from storage.objects where name = $1`, [`${B}/2026/bon1.jpg`])).length, 1);
+  await assert.rejects(as(B, `insert into storage.objects (bucket_id, name) values ('archiv', $1)`, [`${A}/x.jpg`]), /row-level/);
+  // Korrektur / Storno nur mit Begründung, nur am eigenen Beleg, selbst wieder unveränderbar
+  await as(B, `insert into public.archive_events (receipt_id, kind, changes, reason) values ($1, 'korrektur', '{"amount":[45.9,49.9]}', 'Betrag falsch abgelesen')`, [rid.id]);
+  await assert.rejects(as(B, `insert into public.archive_events (receipt_id, kind, reason) values ($1, 'storno', '  ')`, [rid.id]), /reason_check/);
+  await assert.rejects(as(A, `insert into public.archive_events (receipt_id, kind, reason) values ($1, 'storno', 'fremder Beleg')`, [rid.id]), /row-level/);
+  await assert.rejects(as(B, `update public.archive_events set reason = 'anders'`), /permission denied/);
+  await assert.rejects(as(B, `delete from public.archive_events`), /permission denied/);
+  assert.equal((await as(B, `select kind from public.archive_events where receipt_id = $1`, [rid.id])).length, 1);
   // Löschen eines Topfs entfernt seine Ausgaben
   await as(A, `delete from public.pots where id = $1`, [pot]);
   assert.equal((await pg.query('select count(*)::int n from public.pot_entries')).rows[0].n, 0);

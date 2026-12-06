@@ -7,6 +7,10 @@ Eine kleine Web-App für zwei (oder mehr) Personen in einem Haushalt:
   darunter große Kacheln (Einnahmen & Kosten,
   Gemeinsame Budgets, Schulden & Forderungen, Geburtstage & Geschenke, Vermögen, Zekât, Auswertung, Haushalt) mit der
   wichtigsten Zahl. Antippen öffnet den Bereich, „← Start“ führt zurück. Darunter „Mein Monat im Detail“.
+- **🧾 Belege-Archiv** (z. B. für einen Laden) – Bons/Rechnungen im Original, danach gesperrt (die Datenbank erlaubt nur
+  Hinzufügen), SHA-256-Fingerabdruck + Server-Zeitstempel, Korrektur/Storno nur mit Begründung, PDF-Export für den
+  Steuerberater und Vorlage für die Verfahrensdokumentation. **Keine geprüfte GoBD-Software, kein besonderer Datenschutz,
+  keine Haftung** – Details und Hinweise in [docs/BELEGARCHIV.md](docs/BELEGARCHIV.md).
 - **Geschenke mit Teilzahlungen** – „kostet insgesamt“ + „＋ Zahlung“ (bezahlt / offen; jede Zahlung optional als Ausgabe
   „Geschenke“ gebucht). Schulden und Forderungen stehen auf einer Seite.
 - **Datenbank-Updates automatisch** – GitHub-Ablauf „Datenbank aktualisieren“ führt `supabase/setup.sql` nach Updates

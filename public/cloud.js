@@ -263,7 +263,7 @@
       email, password,
       options: {
         data: { name, invite_code: code || null, household_name: householdName || null,
-          accepted_notice: null, accepted_terms_v2: body.acceptedNotice ? new Date().toISOString() : null },
+          accepted_notice: null, accepted_terms_v3: body.acceptedNotice ? new Date().toISOString() : null },
         emailRedirectTo: location.origin + location.pathname,
       },
     });
@@ -304,12 +304,12 @@
       household: { name: hh.data.name, inviteCode: hh.data.invite_code },
       members: members.data.map((m) => ({ id: m.user_id, name: m.name, shareAll: !!m.share_all, shareEdit: !!(m.share_all && m.share_edit) })),
       isAdmin: admin.data === true,
-      noticeAccepted: !!auth.meta.accepted_terms_v2, // Version 2: mit Haftungsausschluss
+      noticeAccepted: !!auth.meta.accepted_terms_v3, // Version 3: mit Haftungsausschluss und Datenschutz-Hinweis
     };
   }
   async function acceptNotice() {
     await requireAuth();
-    const { data, error } = await sb.auth.updateUser({ data: { accepted_terms_v2: new Date().toISOString() } });
+    const { data, error } = await sb.auth.updateUser({ data: { accepted_terms_v3: new Date().toISOString() } });
     if (error) throw authError(error);
     if (data && data.user) auth.meta = data.user.user_metadata || auth.meta;
     return { ok: true };
@@ -979,6 +979,115 @@
       ? `hat bei ${where} ${eur(Math.abs(amount))} ${amount > 0 ? 'hinzugefügt' : 'abgezogen'} – Grund: ${String(body.note).trim()}`
       : `hat ${eur(amount)} bei ${where} eingetragen${body.shop ? ` (${String(body.shop).trim()})` : ''}`);
     return { ok: true };
+  };
+
+  // ---------- 🧾 Belege-Archiv: unveränderbar, mit Fingerabdruck (SHA-256) und Zeitpunkt vom Server ----------
+  // Die Datenbank erlaubt hier nur Hinzufügen und Ansehen. Korrekturen/Stornos sind eigene Einträge mit Begründung.
+  const ARCHIV = 'archiv';
+  const ARCHIVE_MAX = 20 * 1024 * 1024;
+  const ARCHIVE_FIELDS = ['doc_date', 'supplier', 'amount', 'category', 'payment', 'note'];
+  const PAYMENTS = ['bar', 'karte', 'ueberweisung', 'paypal', 'sonstiges'];
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const sha256 = async (blob) => hex(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+  const normDate = (d) => String(d || '').slice(0, 10);
+  const normAmount = (a) => (a == null || a === '' ? null : Number(a));
+  function archiveFields(body) {
+    return {
+      doc_date: C.dateStr(normDate(body.doc_date)),
+      supplier: String(body.supplier || '').trim().slice(0, 120),
+      amount: body.amount === '' || body.amount == null ? null : C.num(body.amount, 'Betrag'),
+      category: String(body.category || '').trim().slice(0, 60),
+      payment: PAYMENTS.includes(body.payment) ? body.payment : '',
+      note: String(body.note || '').trim().slice(0, 300),
+    };
+  }
+  const archiveReason = (reason) => {
+    const r = String(reason || '').trim();
+    if (r.length < 3) throw new HttpError(400, 'Bitte eine Begründung angeben (mindestens 3 Zeichen).');
+    return r.slice(0, 300);
+  };
+  Cloud.archive = {
+    MAX: ARCHIVE_MAX,
+    accepted: () => !!(auth && auth.meta && auth.meta.accepted_archive_v1),
+    async accept() {
+      await init(); await requireAuth();
+      const { data, error } = await sb.auth.updateUser({ data: { accepted_archive_v1: new Date().toISOString() } });
+      if (error) throw authError(error);
+      if (data && data.user) auth.meta = data.user.user_metadata || auth.meta;
+      return { ok: true };
+    },
+    // alle eigenen Belege, laufend nummeriert (Nr. 1, 2, …) in der Reihenfolge des Archivierens
+    async list() {
+      await init(); await ensureData();
+      const [r, e] = await Promise.all([sb.from('archive_receipts').select('*').order('archived_at'), sb.from('archive_events').select('*').order('at')]);
+      if (r.error || e.error) throw offline(r.error || e.error);
+      return r.data.map((x, i) => {
+        const original = { ...x, doc_date: normDate(x.doc_date), amount: normAmount(x.amount) };
+        const events = e.data.filter((ev) => ev.receipt_id === x.id);
+        const cur = { ...original };
+        for (const ev of events) {
+          if (ev.kind !== 'korrektur') continue;
+          for (const [k, v] of Object.entries(ev.changes || {})) if (ARCHIVE_FIELDS.includes(k) && Array.isArray(v)) cur[k] = v[1];
+        }
+        return { ...cur, nr: i + 1, original, events, storno: events.find((ev) => ev.kind === 'storno') || null };
+      });
+    },
+    async add(body, file) {
+      await init(); await ensureData();
+      if (!Cloud.archive.accepted()) throw new HttpError(403, 'Bitte zuerst die Hinweise zum Belege-Archiv bestätigen.');
+      const f = archiveFields(body);
+      const ftype = String(file.type || '').toLowerCase();
+      if (!C.UPLOAD_TYPES[ftype]) throw new HttpError(415, 'Nur Fotos (JPG, PNG, WEBP, HEIC) oder PDF erlaubt.');
+      if (!file.size) throw new HttpError(400, 'Datei ist leer.');
+      if (file.size > ARCHIVE_MAX) throw new HttpError(413, 'Datei zu groß (max. 20 MB).');
+      if (!C.fileMatchesType(ftype, new Uint8Array(await file.slice(0, 12).arrayBuffer()))) throw new HttpError(415, 'Dateiinhalt passt nicht zum Dateityp.');
+      const hash = await sha256(file);
+      const rand = crypto.getRandomValues(new Uint8Array(8)).reduce((s, b) => s + b.toString(16).padStart(2, '0'), '');
+      const path = `${auth.uid}/${f.doc_date.slice(0, 4)}/${f.doc_date}_${rand}${C.UPLOAD_TYPES[ftype]}`;
+      const up = await sb.storage.from(ARCHIV).upload(path, file, { contentType: ftype, upsert: false });
+      if (up.error) throw new HttpError(400, `Hochladen fehlgeschlagen: ${up.error.message}`);
+      const { data, error } = await sb.from('archive_receipts').insert({ ...f, file_path: path, file_type: ftype,
+        file_name: C.cleanFileName(file.name || 'beleg').slice(0, 200), file_size: file.size, sha256: hash }).select('id, archived_at');
+      if (error) throw offline(error);
+      return { ok: true, id: data[0].id, sha256: hash, archived_at: data[0].archived_at };
+    },
+    async correct(id, body, reason) {
+      const r = (await Cloud.archive.list()).find((x) => x.id === id);
+      if (!r) throw new HttpError(404, 'Nicht gefunden.');
+      if (r.storno) throw new HttpError(400, 'Dieser Beleg ist storniert.');
+      const why = archiveReason(reason);
+      const f = archiveFields({ ...r, ...body });
+      const changes = {};
+      for (const k of ARCHIVE_FIELDS) if (String(r[k] ?? '') !== String(f[k] ?? '')) changes[k] = [r[k], f[k]];
+      if (!Object.keys(changes).length) throw new HttpError(400, 'Es wurde nichts geändert.');
+      const { error } = await sb.from('archive_events').insert({ receipt_id: id, kind: 'korrektur', changes, reason: why });
+      if (error) throw offline(error);
+      return { ok: true };
+    },
+    async storno(id, reason) {
+      await init(); await ensureData();
+      const why = archiveReason(reason);
+      const { error } = await sb.from('archive_events').insert({ receipt_id: id, kind: 'storno', changes: {}, reason: why });
+      if (error) throw offline(error);
+      return { ok: true };
+    },
+    async fileUrl(path) {
+      await init(); await ensureData();
+      const { data } = await sb.storage.from(ARCHIV).createSignedUrls([path], 3600);
+      return (data && data[0] && data[0].signedUrl) || '';
+    },
+    async fileBlob(path) {
+      await init(); await ensureData();
+      const { data, error } = await sb.storage.from(ARCHIV).download(path);
+      if (error || !data) throw new HttpError(404, 'Datei nicht gefunden.');
+      return data;
+    },
+    // Echtheit prüfen: Datei neu laden, Fingerabdruck neu berechnen und vergleichen
+    async verify(r) {
+      const blob = await Cloud.archive.fileBlob(r.file_path);
+      const now = await sha256(blob);
+      return { ok: now === r.sha256, sha256: now, expected: r.sha256 };
+    },
   };
 
   Cloud.api = async (method, url, body) => {
