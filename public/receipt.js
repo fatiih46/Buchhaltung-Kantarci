@@ -385,5 +385,35 @@
     return cmds;
   }
 
-  return { parseReceipt, classifyText, significantWords, normalize: norm, parseCommand };
+  // Mehrere Lesungen desselben Bons (unterschiedlich aufbereitet) zusammenführen: Mehrheit gewinnt,
+  // bei Gleichstand die erste Lesung. „sure“ = der Betrag kam in mindestens zwei Lesungen gleich heraus.
+  function mergeReadings(list) {
+    const readings = list.filter(Boolean);
+    const vote = (key) => {
+      const counts = new Map();
+      readings.forEach((r, idx) => {
+        const v = r[key];
+        if (v == null || v === '') return;
+        const k = String(v).toLowerCase();
+        const c = counts.get(k) || { v, n: 0, first: idx };
+        c.n++;
+        counts.set(k, c);
+      });
+      let best = null;
+      for (const c of counts.values()) if (!best || c.n > best.n || (c.n === best.n && c.first < best.first)) best = c;
+      return best;
+    };
+    const a = vote('amount'), d = vote('date'), s = vote('shop'), c = vote('category');
+    const out = { amount: a ? a.v : null, date: d ? d.v : null, shop: s ? s.v : '', category: c ? c.v : null };
+    const cands = [];
+    for (const r of readings) {
+      const more = [...(r.candidates || []), ...(r.amount != null ? [{ amount: r.amount, line: '' }] : [])];
+      for (const x of more) if (x.amount !== out.amount && !cands.some((y) => y.amount === x.amount)) cands.push(x);
+    }
+    Object.defineProperty(out, 'candidates', { value: cands.sort((x, y) => y.amount - x.amount).slice(0, 6), enumerable: false });
+    Object.defineProperty(out, 'sure', { value: readings.length <= 1 ? out.amount != null : !!a && a.n >= 2, enumerable: false });
+    return out;
+  }
+
+  return { parseReceipt, classifyText, significantWords, normalize: norm, parseCommand, mergeReadings };
 });

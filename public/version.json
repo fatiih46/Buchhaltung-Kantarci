@@ -1,6 +1,7 @@
 {
   "version": "2026.12.07",
   "notes": [
+    "🔍 Bons werden jetzt gründlich gelesen: drei Durchgänge mit Abstimmung (dauert ca. 10–20 Sekunden) – ist sich die App beim Betrag nicht sicher, wird das Feld orange markiert.",
     "📷 Bons genauer lesen: „Bar/Gegeben“ und „Rückgeld“ werden nicht mehr als Betrag übernommen (Gegenprobe: gegeben − Rückgeld = Summe), schärfere Bildaufbereitung.",
     "👆 Falscher Betrag erkannt? Unter dem Betrag stehen die anderen Beträge vom Bon zum Antippen.",
     "🧾 Neu: Belege-Archiv (z. B. für einen Laden) – Bons im Original speichern, danach gesperrt, mit Fingerabdruck und „Echtheit prüfen“; Korrektur/Storno nur mit Begründung.",

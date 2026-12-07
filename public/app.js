@@ -1679,7 +1679,7 @@ async function getOcrWorker() {
       logger: (m) => { if (m.status === 'recognizing text' && ocrProgress) ocrProgress(Math.round(m.progress * 100)); },
     }).then(async (w) => {
       // Kassenbons: ein Textblock, Artikel und Betrag bleiben in einer Zeile (genauer als die automatische Seitenanalyse)
-      try { await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' }); } catch { /* ältere Version */ }
+      try { await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', user_defined_dpi: '300' }); } catch { /* ältere Version */ }
       return w;
     }).catch((err) => { ocrWorker = null; throw err; });
   }
@@ -1770,19 +1770,63 @@ async function readPdf(file) {
   await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
   return { canvas };
 }
+// Schwarz-Weiß-Fassung (Schwelle nach Otsu) – hilft bei blassen Thermobons und Schatten
+function binarized(src) {
+  const c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(src, 0, 0);
+  const img = g.getImageData(0, 0, c.width, c.height);
+  const d = img.data;
+  const hist = new Array(256).fill(0);
+  for (let i = 0; i < d.length; i += 4) hist[d[i]]++;
+  const total = c.width * c.height;
+  let sum = 0;
+  for (let v = 0; v < 256; v++) sum += v * hist[v];
+  let sumB = 0, wB = 0, best = 0, thr = 128;
+  for (let v = 0; v < 256; v++) {
+    wB += hist[v]; if (!wB) continue;
+    const wF = total - wB; if (!wF) break;
+    sumB += v * hist[v];
+    const mB = sumB / wB, mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > best) { best = between; thr = v; }
+  }
+  for (let i = 0; i < d.length; i += 4) { const v = d[i] > thr ? 255 : 0; d[i] = d[i + 1] = d[i + 2] = v; }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+// Genauigkeit vor Tempo: den Bon dreimal unterschiedlich lesen und abstimmen (dauert etwas länger)
 async function readReceipt(file, onProgress) {
-  ocrProgress = onProgress;
   try {
     let image = null;
     if (file.type === 'application/pdf') {
       const pdf = await readPdf(file);
-      if (pdf.text) return HaushaltReceipt.parseReceipt(pdf.text);
+      if (pdf.text) return HaushaltReceipt.mergeReadings([HaushaltReceipt.parseReceipt(pdf.text)]);
       image = pdf.canvas;
     }
     const worker = await getOcrWorker();
-    const { data } = await worker.recognize(image || await ocrImage(file));
-    return HaushaltReceipt.parseReceipt(data.text);
+    const base = image || await ocrImage(file);
+    const passes = base instanceof HTMLCanvasElement
+      ? [{ img: base, psm: '6' }, { img: binarized(base), psm: '6' }, { img: base, psm: '4' }]
+      : [{ img: base, psm: '6' }];
+    const readings = [];
+    for (const [i, pass] of passes.entries()) {
+      ocrProgress = (p) => onProgress && onProgress(Math.round((i * 100 + p) / passes.length));
+      try { await worker.setParameters({ tessedit_pageseg_mode: pass.psm, user_defined_dpi: '300' }); } catch { /* ältere Version */ }
+      const { data } = await worker.recognize(pass.img);
+      readings.push(HaushaltReceipt.parseReceipt(data.text));
+    }
+    try { await worker.setParameters({ tessedit_pageseg_mode: '6' }); } catch { /* egal */ }
+    return HaushaltReceipt.mergeReadings(readings);
   } finally { ocrProgress = null; }
+}
+// Betrag unsicher (Lesungen uneinig): Feld orange markieren
+function markUnsure(root, r) {
+  const el = $('[name=amount]', root);
+  if (!el) return;
+  el.classList.toggle('check-me', r.amount != null && r.sure === false);
+  el.addEventListener('input', () => el.classList.remove('check-me'), { once: true });
 }
 async function scanInto(root, file) {
   const status = $('[data-scan-status]', root);
@@ -1791,7 +1835,7 @@ async function scanInto(root, file) {
   pendingFiles.push(file);
   $('.att-pick', root)?.redraw?.();
   status.className = 'small scan-status busy';
-  status.textContent = file.type === 'application/pdf' ? 'Rechnung wird gelesen …' : 'Kassenbon wird gelesen … (beim ersten Mal dauert es etwas länger)';
+  status.textContent = file.type === 'application/pdf' ? 'Rechnung wird gelesen …' : 'Kassenbon wird gründlich gelesen (3 Durchgänge, ca. 10–20 Sekunden) …';
   let r;
   try {
     r = await readReceipt(file, (p) => { if (root.isConnected) status.textContent = `Kassenbon wird gelesen … ${p} %`; });
@@ -1810,6 +1854,7 @@ async function scanInto(root, file) {
     mark(el); found.push('Betrag');
   }
   showAmountChoices(root, r);
+  markUnsure(root, r);
   if (r.shop) { const el = $('[name=shop]', root); el.value = r.shop; mark(el); found.push('Geschäft'); }
   if (r.date) { const el = $('[name=date]', root); el.value = r.date; mark(el); found.push('Datum'); }
   if (r.category && $('[name=category]', root)) { const el = $('[name=category]', root); el.value = r.category; mark(el); }
@@ -1817,7 +1862,8 @@ async function scanInto(root, file) {
   root.dispatchEvent(new CustomEvent('scanned', { detail: r }));
   if (found.length) {
     status.className = 'small scan-status ok';
-    status.textContent = `✅ Erkannt: ${found.join(', ')}. Bitte prüfen (farbig markiert) und auf „Speichern“ tippen.`;
+    status.textContent = `✅ Erkannt: ${found.join(', ')}. Bitte prüfen (farbig markiert) und auf „Speichern“ tippen.`
+      + (r.amount != null && r.sure === false ? ' ⚠️ Beim Betrag waren sich die Durchgänge nicht einig – bitte genau prüfen.' : '');
   } else {
     status.className = 'small scan-status warn';
     status.textContent = '⚠️ Auf dem Foto konnte nichts sicher erkannt werden. Bitte selbst eintragen – das Foto ist als Beleg angehängt.';
@@ -2592,7 +2638,7 @@ function openArchiveAdd(file) {
     html: `
       <div class="archive-preview">${isPdf ? `<span class="att-pdf">📄<small>${esc(file.name)}</small></span>` : `<img src="${url}" alt="Beleg">`}</div>
       <div class="muted small">${esc(file.name || 'Foto')} · ${fmtSize(file.size)} · wird im Original gespeichert</div>
-      <div class="small scan-status busy" data-archive-status>Beleg wird gelesen …</div>
+      <div class="small scan-status busy" data-archive-status>Beleg wird gründlich gelesen (ca. 10–20 Sekunden) …</div>
       ${archiveFieldsHtml()}
       <label class="check"><input type="checkbox" name="complete" required> Der Beleg ist <strong>vollständig und gut lesbar</strong> (alle Ecken, Datum, Betrag, Lieferant).</label>
       <div class="hint">🔒 Nach dem Archivieren ist der Beleg gesperrt und kann nicht mehr geändert oder gelöscht werden – nur mit Begründung korrigiert oder storniert.</div>`,
@@ -2607,8 +2653,9 @@ function openArchiveAdd(file) {
         if (r.date) { $('[name=doc_date]', body).value = r.date; found.push('Datum'); }
         if (r.category && CAT_TO_ARCHIVE[r.category]) $('[name=category]', body).value = CAT_TO_ARCHIVE[r.category];
         showAmountChoices(body, r);
+        markUnsure(body, r);
         status.className = 'small scan-status ' + (found.length ? 'ok' : 'warn');
-        status.textContent = found.length ? `✅ Erkannt: ${found.join(', ')} – bitte prüfen.` : 'Nichts sicher erkannt – bitte selbst eintragen.';
+        status.textContent = found.length ? `✅ Erkannt: ${found.join(', ')} – bitte prüfen.${r.amount != null && r.sure === false ? ' ⚠️ Betrag unsicher – bitte genau prüfen.' : ''}` : 'Nichts sicher erkannt – bitte selbst eintragen.';
       }).catch(() => { if (body.isConnected) { status.className = 'small scan-status warn'; status.textContent = 'Texterkennung hat nicht geklappt – bitte selbst eintragen.'; } });
     },
     onSave: async (d) => {

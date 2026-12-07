@@ -173,3 +173,18 @@ test('Barzahlung: „Gegeben/Bar“ und „Rückgeld“ sind nie die Summe – a
   const r = parseReceipt('SUMME 18,00\nBAR 20,00\nRÜCKGELD 2,00', T);
   assert.deepEqual(r.candidates.map((c) => c.amount), [20, 2], 'andere Beträge zum Antippen');
 });
+
+const { mergeReadings } = require('../public/receipt.js');
+test('Mehrere Lesungen: Mehrheit gewinnt, Uneinigkeit wird gemeldet', () => {
+  const T = new Date(2026, 11, 7);
+  const a = parseReceipt('REWE\nSUMME 18,00\nBAR 20,00\nRÜCKGELD 2,00\n06.12.2026', T);
+  const b = parseReceipt('REWE\nSUMNE 18,00\nBAR 20,00\n06.12.2026', T);      // Rückgeld nicht gelesen
+  const c = parseReceipt('REWE\nSUMME 16,00\n06.12.2026', T);                   // 8 als 6 gelesen
+  const m = mergeReadings([a, b, c]);
+  assert.deepEqual([m.amount, m.shop, m.date], [18, 'Rewe', '2026-12-06']);
+  assert.equal(m.sure, true, 'zweimal 18,00');
+  assert.ok(m.candidates.some((x) => x.amount === 16) && m.candidates.some((x) => x.amount === 20), 'abweichende Lesungen zum Antippen');
+  const u = mergeReadings([c, parseReceipt('SUMME 19,00', T), parseReceipt('SUMME 18,00', T)]);
+  assert.equal(u.sure, false, 'alle verschieden: bitte prüfen');
+  assert.equal(mergeReadings([a]).sure, true, 'eine Lesung (z. B. PDF-Text) gilt als sicher');
+});
