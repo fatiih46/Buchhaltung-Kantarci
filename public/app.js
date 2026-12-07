@@ -1677,20 +1677,68 @@ async function getOcrWorker() {
     ocrWorker = Tesseract.createWorker('deu', 1, {
       workerPath: base + 'worker.min.js', corePath: base, langPath: base, gzip: true,
       logger: (m) => { if (m.status === 'recognizing text' && ocrProgress) ocrProgress(Math.round(m.progress * 100)); },
+    }).then(async (w) => {
+      // Kassenbons: ein Textblock, Artikel und Betrag bleiben in einer Zeile (genauer als die automatische Seitenanalyse)
+      try { await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' }); } catch { /* ältere Version */ }
+      return w;
     }).catch((err) => { ocrWorker = null; throw err; });
   }
   return ocrWorker;
 }
-// Foto für die Erkennung verkleinern (schneller, gleiche Genauigkeit)
+// Foto für die Erkennung aufbereiten: passende Größe, Graustufen, mehr Kontrast (Thermobons sind oft blass)
+// – nur eine Kopie für die Texterkennung, das Original bleibt unverändert
 async function ocrImage(file) {
   try {
-    const bmp = await createImageBitmap(file);
-    const scale = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const long = Math.max(bmp.width, bmp.height);
+    const scale = long > 2400 ? 2400 / long : long < 1400 ? 1400 / long : 1;
     const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0, c.width, c.height);
+    const img = g.getImageData(0, 0, c.width, c.height);
+    const d = img.data;
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) {
+      const y = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0;
+      d[i] = y; hist[y]++;
+    }
+    // Schwarz- und Weißpunkt (2 % / 98 %) suchen und dazwischen strecken
+    const n = c.width * c.height;
+    let lo = 0, hi = 255, acc = 0;
+    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.02) { lo = v; break; } }
+    acc = 0;
+    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= n * 0.02) { hi = v; break; } }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) {
+      const v = Math.max(0, Math.min(255, ((d[i] - lo) * 255) / span));
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    g.putImageData(img, 0, 0);
     return c;
   } catch { return file; }
+}
+// andere Beträge vom Bon zum Antippen anzeigen (falls die Erkennung die falsche Zeile genommen hat)
+function showAmountChoices(root, r, amountName = 'amount') {
+  root.querySelector('[data-amount-choices]')?.remove();
+  const list = (r && r.candidates) || [];
+  if (!list.length) return;
+  const input = $(`[name=${amountName}]`, root);
+  const box = document.createElement('div');
+  box.className = 'amount-choices';
+  box.dataset.amountChoices = '';
+  box.innerHTML = `<span class="muted small">Falscher Betrag? Antippen:</span>${list.map((c) =>
+    `<button type="button" class="chip" data-pick-amount="${c.amount}" title="${esc(c.line)}">${fmt(c.amount)}</button>`).join('')}`;
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick-amount]');
+    if (!b) return;
+    const prev = input.value;
+    input.value = Number(b.dataset.pickAmount).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // der vorher erkannte Betrag wird selbst zur Auswahl
+    if (prev) b.dataset.pickAmount = String(parseAmount(prev)), b.textContent = fmt(parseAmount(prev));
+  });
+  input.closest('label').after(box);
 }
 // PDF-Rechnung: Text direkt aus der Datei lesen (genauer als ein Foto); eingescannte PDFs: erste Seite als Bild erkennen
 let pdfjsLib = null;
@@ -1761,6 +1809,7 @@ async function scanInto(root, file) {
     el.value = r.amount.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     mark(el); found.push('Betrag');
   }
+  showAmountChoices(root, r);
   if (r.shop) { const el = $('[name=shop]', root); el.value = r.shop; mark(el); found.push('Geschäft'); }
   if (r.date) { const el = $('[name=date]', root); el.value = r.date; mark(el); found.push('Datum'); }
   if (r.category && $('[name=category]', root)) { const el = $('[name=category]', root); el.value = r.category; mark(el); }
@@ -2557,6 +2606,7 @@ function openArchiveAdd(file) {
         if (r.shop) { $('[name=supplier]', body).value = r.shop; found.push('Lieferant'); }
         if (r.date) { $('[name=doc_date]', body).value = r.date; found.push('Datum'); }
         if (r.category && CAT_TO_ARCHIVE[r.category]) $('[name=category]', body).value = CAT_TO_ARCHIVE[r.category];
+        showAmountChoices(body, r);
         status.className = 'small scan-status ' + (found.length ? 'ok' : 'warn');
         status.textContent = found.length ? `✅ Erkannt: ${found.join(', ')} – bitte prüfen.` : 'Nichts sicher erkannt – bitte selbst eintragen.';
       }).catch(() => { if (body.isConnected) { status.className = 'small scan-status warn'; status.textContent = 'Texterkennung hat nicht geklappt – bitte selbst eintragen.'; } });

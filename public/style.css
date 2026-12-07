@@ -577,3 +577,8 @@ li.shared { border-left: 3px solid #4a9be0; }
 #archiveList li.storniert { opacity: .6; }
 #archiveList li.storniert .num { text-decoration: line-through; }
 #archiveList li { cursor: pointer; }
+/* andere Beträge vom Bon zum Antippen */
+.amount-choices { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: -.2rem 0 .2rem; }
+.chip { font: inherit; font-size: .85rem; padding: .3rem .65rem; border-radius: 999px; border: 1px solid var(--line); background: var(--card);
+  color: var(--text); cursor: pointer; font-variant-numeric: tabular-nums; }
+.chip:active { transform: scale(.96); }

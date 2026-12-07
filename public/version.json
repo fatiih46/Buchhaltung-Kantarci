@@ -1,6 +1,8 @@
 {
-  "version": "2026.12.06",
+  "version": "2026.12.07",
   "notes": [
+    "📷 Bons genauer lesen: „Bar/Gegeben“ und „Rückgeld“ werden nicht mehr als Betrag übernommen (Gegenprobe: gegeben − Rückgeld = Summe), schärfere Bildaufbereitung.",
+    "👆 Falscher Betrag erkannt? Unter dem Betrag stehen die anderen Beträge vom Bon zum Antippen.",
     "🧾 Neu: Belege-Archiv (z. B. für einen Laden) – Bons im Original speichern, danach gesperrt, mit Fingerabdruck und „Echtheit prüfen“; Korrektur/Storno nur mit Begründung.",
     "📄 PDF herunterladen (Monat, Quartal, Jahr) für den Steuerberater + Vorlage für die Verfahrensdokumentation.",
     "⚠️ Nutzungsbedingungen ergänzt (Datenschutz, geschäftliche Nutzung) – bitte einmal neu bestätigen."
