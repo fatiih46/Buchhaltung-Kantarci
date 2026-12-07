@@ -161,3 +161,15 @@ test('Sprachassistent: Sätze verstehen (Betrag, Ziel, Datum, Art)', () => {
   assert.deepEqual(parseCommand('', T), []);
   assert.equal(one('Tanken').amount, null, 'ohne Betrag: nachfragen');
 });
+
+test('Barzahlung: „Gegeben/Bar“ und „Rückgeld“ sind nie die Summe – auch bei unsauber gelesenem Text', () => {
+  const T = new Date(2026, 11, 7);
+  assert.equal(parseReceipt('SUMME 18,00\nBAR 20,00\nRÜCKGELD 2,00', T).amount, 18, 'Bar-Zeile ist gegebenes Geld');
+  assert.equal(parseReceipt('SUNME EUR 18,00\nGeqeben 20,00\nRuckgeld 2,00', T).amount, 18, 'falsch gelesene Wörter');
+  assert.equal(parseReceipt('Kaffee 3,50\nBrot 14,50\nBAR 20,00\nZurück 2,00', T).amount, 18, 'ohne Summe: Gegeben − Rückgeld');
+  assert.equal(parseReceipt('Mehl 9,00\nOel 9,00\nGEGEBEN 50,00\nRUECKGELD 32,00', T).amount, 18);
+  assert.equal(parseReceipt('Summe 18,00\nEC-Karte 18,00', T).amount, 18, 'Kartenzahlung');
+  assert.equal(parseReceipt('Artikel 18,00\nSumme 18,00\nGegeben 20,00\nRückgeld 2,00', T).amount, 18);
+  const r = parseReceipt('SUMME 18,00\nBAR 20,00\nRÜCKGELD 2,00', T);
+  assert.deepEqual(r.candidates.map((c) => c.amount), [20, 2], 'andere Beträge zum Antippen');
+});

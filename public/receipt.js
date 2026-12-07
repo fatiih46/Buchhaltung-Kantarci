@@ -64,12 +64,16 @@
   ];
 
   // Zeilen mit dem zu zahlenden Betrag (nach Wichtigkeit) und Zeilen, die NICHT der Endbetrag sind
+  // Die Texterkennung liest Wörter auf Bons oft leicht falsch („SUNME“, „Geqeben“, „Ruckgeld“) – daher großzügige Muster
   const TOTAL_WORDS = [
-    /zu\s*zahlen/i, /gesamt\s*betrag|gesamtsumme|endbetrag|rechnungsbetrag|endsumme|zahlbetrag|summe\s*brutto|bruttobetrag/i,
-    /\bsumme\b|\bsumme\s*eur/i, /\bgesamt\b/i,
-    /\btotal\b/i, /\bbetrag\b/i, /\b(ec[\s-]*karte|kartenzahlung|girocard|visa|mastercard|bar)\b/i,
+    /zu\s*za[hn]?l/i, /gesamt\s*betrag|gesamtsumme|endbetrag|rechnungsbetrag|endsumme|zahlbetrag|summe\s*brutto|bruttobetrag/i,
+    /\b[s5][uüv][mn]{1,2}[e3]\b|\b[s5][uüv][mn]{1,2}[e3]\s*eur|\bsumm\b/i, /\bg[e3]s[a4][mn]t\b/i,
+    /\btotal\b/i, /\bbetrag\b/i, /\b(ec[\s-]*karte|kartenzahlung|karte|girocard|visa|mastercard|maestro|kreditkarte|apple\s*pay|google\s*pay)\b/i,
   ];
-  const NOT_TOTAL_RE = /(mwst|ust\b|steuer|netto|brutto\s*netto|r[üu]ckgeld|gegeben|wechselgeld|rabatt|ersparnis|gespart|pfand|punkte|zwischensumme)/i;
+  // gegebenes Bargeld und Rückgeld sind nie der Endbetrag
+  const CASH_GIVEN_RE = /\bg[e3][gq][e3c]b[e3]n|\bbar\b|\bbargeld\b|\bcash\b/i;
+  const CHANGE_RE = /\br[a-zäöü]{0,3}k\s*g[e3]ld|\bwechsel\s*g?[e3]?ld|\bzur[üu]e?ck\b|\bchange\b/i;
+  const NOT_TOTAL_RE = /(mwst|ust\b|steuer|netto|brutto\s*netto|rabatt|ersparnis|gespart|pfand|punkte|zwischensumme|\bbar\b|bargeld|\bg[e3][gq][e3c]b[e3]n|\br[a-zäöü]{0,3}k\s*g[e3]ld|wechsel|\bzur[üu]e?ck\b)/i;
   // „Gesamtbetrag inkl. MwSt.“ ist der Endbetrag einer Rechnung – „inkl./zzgl. MwSt.“ allein macht keine Steuerzeile
   const NOT_TOTAL = { test: (l) => NOT_TOTAL_RE.test(l.replace(/(inkl|incl|einschl|zzgl)\.?\s*(\d+\s*%\s*)?(der\s*)?(gesetzl\.?\s*)?(mwst|ust|ust\.|umsatzsteuer|mehrwertsteuer)\.?/gi, '')) };
 
@@ -85,7 +89,8 @@
     return out;
   }
 
-  function findAmount(lines) {
+  const round2 = (n) => Math.round(n * 100) / 100;
+  function byKeyword(lines) {
     for (const word of TOTAL_WORDS) {
       for (let i = 0; i < lines.length; i++) {
         if (!word.test(lines[i]) || NOT_TOTAL.test(lines[i])) continue;
@@ -96,9 +101,49 @@
         if (next.length && !NOT_TOTAL.test(lines[i + 1])) return next[next.length - 1];
       }
     }
-    // kein Schlüsselwort erkannt: größter Betrag außerhalb von Steuer-/Rückgeld-Zeilen
+    return null;
+  }
+  // Bar bezahlt: „Gegeben 20,00“ und „Rückgeld 2,00“ → Summe 18,00 (Gegenprobe)
+  function byCash(lines) {
+    const pick = (re) => {
+      for (let i = 0; i < lines.length; i++) {
+        if (!re.test(lines[i])) continue;
+        const a = amountsIn(lines[i]);
+        if (a.length) return a[a.length - 1];
+        const next = lines[i + 1] ? amountsIn(lines[i + 1]) : [];
+        if (next.length) return next[next.length - 1];
+      }
+      return null;
+    };
+    const given = pick(CASH_GIVEN_RE), change = pick(CHANGE_RE);
+    if (given == null || change == null || change >= given) return null;
+    return { given, change, total: round2(given - change) };
+  }
+  function findAmount(lines) {
     const all = lines.filter((l) => !NOT_TOTAL.test(l)).flatMap(amountsIn);
+    const kw = byKeyword(lines);
+    const cash = byCash(lines);
+    if (cash) {
+      // das Schlüsselwort passt zur Gegenprobe – oder hat (falsch gelesen) das gegebene Geld erwischt
+      if (kw == null || kw === cash.given || kw !== cash.total) {
+        if (kw == null || kw === cash.given || all.includes(cash.total)) return cash.total;
+      }
+    }
+    if (kw != null) return kw;
+    // kein Schlüsselwort erkannt: größter Betrag außerhalb von Steuer-/Bargeld-/Rückgeld-Zeilen
     return all.length ? Math.max(...all) : null;
+  }
+  // weitere Beträge auf dem Bon zum Antippen, falls die Erkennung danebenliegt
+  function candidates(lines, chosen) {
+    const out = [];
+    for (const l of lines) {
+      if (/(mwst|ust\b|steuer|netto)/i.test(l)) continue;
+      for (const v of amountsIn(l)) {
+        if (v === chosen || out.some((c) => c.amount === v)) continue;
+        out.push({ amount: v, line: l.slice(0, 40) });
+      }
+    }
+    return out.sort((a, b) => b.amount - a.amount).slice(0, 6);
   }
 
   function findDate(text, today) {
@@ -130,7 +175,11 @@
   function parseReceipt(text, today = new Date()) {
     const lines = String(text || '').split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
     const { shop, category } = findShop(lines);
-    return { amount: findAmount(lines), date: findDate(lines.join('\n'), today), shop, category };
+    const amount = findAmount(lines);
+    const out = { amount, date: findDate(lines.join('\n'), today), shop, category };
+    // nicht aufzählbar, damit Vergleiche mit { amount, date, shop, category } gleich bleiben
+    Object.defineProperty(out, 'candidates', { value: candidates(lines, amount), enumerable: false });
+    return out;
   }
 
   // ---------- Kategorie aus freiem Text erkennen („Auto heile machen“ -> Auto & Verschleiß) ----------

@@ -821,12 +821,18 @@ ${dd}      17:12
   await fatih.waitForSelector('section[data-view=archiv] .archive-warn');
   // Bon als Bild (hier: Bildschirmfoto eines Kassenbons)
   const archBonPage = await browser.newPage({ viewport: { width: 420, height: 520 } });
-  await archBonPage.setContent(`<body style="font:22px monospace;padding:30px;background:#fff">METRO Cash &amp; Carry<br>Hauptstr. 1<br><br>Mehl 25kg 18,90<br>Oel 10l 27,00<br><br>SUMME EUR 45,90<br><br>${dd} 10:12</body>`);
+  await archBonPage.setContent(`<body style="font:22px monospace;padding:30px;background:#fff">METRO Cash &amp; Carry<br>Hauptstr. 1<br><br>Mehl 25kg 18,90<br>Oel 10l 27,00<br><br>SUMME EUR 45,90<br>BAR 50,00<br>RÜCKGELD 4,10<br><br>${dd} 10:12</body>`);
   const archPng = await archBonPage.screenshot({ type: "png" });
   await archBonPage.close();
   await fatih.setInputFiles('section[data-view=archiv] input[data-archive-file]:not([capture])', { name: 'metro.png', mimeType: 'image/png', buffer: archPng });
   await fatih.waitForSelector('#dlg[open] [name=supplier]');
   await fatih.waitForFunction(() => !document.querySelector('[data-archive-status]').classList.contains('busy'), null, { timeout: 60000 });
+  // Barzahlung: nicht „BAR 50,00“, sondern die Summe – die anderen Beträge stehen zum Antippen bereit
+  assert.equal(await fatih.inputValue('#dlgBody [name=amount]'), '45,90', 'Summe statt gegebenem Geld');
+  const chips = await fatih.$$eval('#dlgBody [data-pick-amount]', (b) => b.map((x) => x.textContent));
+  assert.ok(chips.some((c) => /50,00/.test(c)) && chips.some((c) => /4,10/.test(c)), 'andere Beträge: ' + chips);
+  await fatih.click('#dlgBody [data-pick-amount]');
+  assert.equal(await fatih.inputValue('#dlgBody [name=amount]'), '50,00', 'Antippen übernimmt den Betrag');
   await fatih.fill('#dlgBody [name=doc_date]', `${curYm}-05`);
   await fatih.fill('#dlgBody [name=supplier]', 'Metro');
   await fatih.fill('#dlgBody [name=amount]', '45,90');
